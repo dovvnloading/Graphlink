@@ -89,7 +89,7 @@ BACKUP_FILENAME_PREFIX = "knowledge-"
 # a mid-batch crash without re-snapshotting on every single document.
 BACKUP_CADENCE_SECONDS = 600.0
 
-KNOWLEDGE_DB_SCHEMA_VERSION = 10
+KNOWLEDGE_DB_SCHEMA_VERSION = 11
 
 
 def display_source_label(source_uri: str, title: str = "") -> str:
@@ -473,6 +473,19 @@ def _migration_010_retained_sources(conn: sqlite3.Connection) -> None:
     )
 
 
+def _migration_011_watched_extractor_version(conn: sqlite3.Connection) -> None:
+    """Invalidate outdated extraction stamps without dropping watch ownership.
+
+    Existing stamps have version zero. The ingest job re-extracts only
+    formats whose version changed, using normal transactional file upsert.
+    """
+    columns = [row[1] for row in conn.execute("PRAGMA table_info(watched_folder_files)")]
+    if "extractor_version" not in columns:
+        conn.execute(
+            "ALTER TABLE watched_folder_files ADD COLUMN extractor_version INTEGER NOT NULL DEFAULT 0"
+        )
+
+
 _MIGRATIONS: dict[int, Callable[[sqlite3.Connection], None]] = {
     1: _migration_001_initial_schema,
     2: _migration_002_fts5_lexical_index,
@@ -484,6 +497,7 @@ _MIGRATIONS: dict[int, Callable[[sqlite3.Connection], None]] = {
     8: _migration_008_document_size,
     9: _migration_009_watched_folders,
     10: _migration_010_retained_sources,
+    11: _migration_011_watched_extractor_version,
 }
 
 
@@ -1368,35 +1382,39 @@ def remove_watched_folder(db_path: Path, workspace_id: int, folder_id: int) -> b
         conn.close()
 
 
-def known_watched_files(db_path: Path, folder_id: int, collection_id: int) -> dict[str, tuple[int, int]]:
+def known_watched_files(
+    db_path: Path, folder_id: int, collection_id: int,
+) -> dict[str, tuple[int, int, int]]:
     """Only trust cached stamps for paths still indexed in this collection."""
     conn = _connect(db_path)
     try:
         rows = conn.execute(
-            "SELECT w.source_uri, w.size_bytes, w.mtime_ns "
+            "SELECT w.source_uri, w.size_bytes, w.mtime_ns, w.extractor_version "
             "FROM watched_folder_files w JOIN file_sources f "
             "ON f.source_uri = w.source_uri AND f.collection_id = ? "
             "WHERE w.folder_id = ?",
             (collection_id, folder_id),
         ).fetchall()
-        return {str(uri): (int(size), int(mtime)) for uri, size, mtime in rows}
+        return {str(uri): (int(size), int(mtime), int(version)) for uri, size, mtime, version in rows}
     finally:
         conn.close()
 
 
 def track_watched_file(
     db_path: Path, folder_id: int, source_uri: str, *, size_bytes: int, mtime_ns: int,
+    extractor_version: int = 0,
 ) -> None:
     """Record a successfully ingested source; a removed watch cannot be revived."""
     conn = _connect(db_path)
     try:
         with conn:
             conn.execute(
-                "INSERT INTO watched_folder_files (folder_id, source_uri, size_bytes, mtime_ns) "
-                "SELECT id, ?, ?, ? FROM watched_folders WHERE id = ? "
+                "INSERT INTO watched_folder_files (folder_id, source_uri, size_bytes, mtime_ns, extractor_version) "
+                "SELECT id, ?, ?, ?, ? FROM watched_folders WHERE id = ? "
                 "ON CONFLICT (folder_id, source_uri) DO UPDATE SET "
-                "size_bytes = excluded.size_bytes, mtime_ns = excluded.mtime_ns",
-                (source_uri, size_bytes, mtime_ns, folder_id),
+                "size_bytes = excluded.size_bytes, mtime_ns = excluded.mtime_ns, "
+                "extractor_version = excluded.extractor_version",
+                (source_uri, size_bytes, mtime_ns, extractor_version, folder_id),
             )
     finally:
         conn.close()

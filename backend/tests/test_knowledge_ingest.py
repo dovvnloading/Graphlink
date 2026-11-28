@@ -146,6 +146,44 @@ class TestHtmlExtraction:
         text, mime = extract_text(path)
         assert "Just a bare div, no semantic tags at all." in text
 
+    @pytest.mark.parametrize(("markup", "expected"), [
+        (
+            "<table><tr><th>Code</th><td>ALPHA731</td></tr></table>",
+            "Code | ALPHA731",
+        ),
+        (
+            "<main><h4>Calibration</h4><p>Before</p>"
+            "<table><tr><th>Code</th><td><p>ALPHA731</p></td></tr></table>"
+            "<p>After</p></main>",
+            "Calibration\nBefore\nCode | ALPHA731\nAfter",
+        ),
+        (
+            "<table><caption>Measurements</caption><tr><td></td><td>42</td><td></td></tr>"
+            "<tr><td>Unlabeled</td></tr></table><p>Between</p>"
+            "<table><tr><th>Header</th><td>value</td></tr></table>",
+            "Measurements\n | 42 | \nUnlabeled\nBetween\nHeader | value",
+        ),
+        (
+            "<blockquote>Before<table><tr><th>Key</th><td><p>First</p>"
+            "<ul><li>Item</li></ul><table><tr><td>Inner</td><td>Value</td></tr></table>"
+            "Last</td></tr></table>After</blockquote>",
+            "Before\nKey | First Item Inner Value Last\nAfter",
+        ),
+        (
+            "<p>Real<!-- hidden --></p><nav><table><tr><td>secret</td></tr></table></nav>"
+            "<table><tr><td>Visible<script>evil</script></td></tr></table>",
+            "Real\nVisible",
+        ),
+        (
+            "<p>Before</p><table>orphan table text</table><p>After</p>",
+            "Before\norphan table text\nAfter",
+        ),
+    ])
+    def test_html_tables_preserve_order_and_text_once(self, tmp_path, markup, expected):
+        path = tmp_path / "report.HTM"
+        path.write_text(markup, encoding="utf-8")
+        assert extract_text(path) == (expected, "text/html")
+
     def test_html_with_no_readable_text_after_stripping_raises(self, tmp_path):
         pytest.importorskip("bs4")
         path = tmp_path / "empty.html"

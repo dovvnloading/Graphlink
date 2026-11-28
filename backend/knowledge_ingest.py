@@ -9,14 +9,9 @@ attachments.PLAIN_TEXT_EXTENSIONS (readable as a one-shot attachment
 today), but raw-tag text makes a genuinely worse retrieval chunk than
 cleaned text does, and beautifulsoup4 is already a hard dependency (used
 by graphlink_plugins/web_research/providers.py's own
-BeautifulSoupContentExtractor). `_extract_html` mirrors that class's own
-script/style/nav-stripping technique on a PLAIN (html_text) -> str
-signature rather than importing the class itself - it is built around
-FetchedPayload/ResearchLimits/CancellationToken, none of which a local
-file has any reason to construct, matching this codebase's own established
-"small, self-contained algorithm duplicated with a comment beats a new
-cross-module dependency" precedent (see backend/chat_library.py's own
-_quarantine_corrupt_chats_db docstring for the same call made elsewhere).
+BeautifulSoupContentExtractor). Both paths share structural extraction
+without sharing the web fetcher's provenance, cancellation or truncation
+policy; local files retain their own input and output limits.
 """
 
 from __future__ import annotations
@@ -42,8 +37,11 @@ from backend.attachments import (
 from backend.knowledge_chunking import chunk_text
 from backend.knowledge_store import DEFAULT_DB_PATH, IngestOutcome, add_document_with_chunks
 from backend.notifications import NotificationState
+from graphlink_plugins.common.html_text import readable_html_text
 
 _HTML_EXTENSIONS = {".html", ".htm"}
+# Bump when HTML extraction changes in a way that requires watched reindexing.
+_HTML_EXTRACTOR_VERSION = 1
 MAX_KNOWLEDGE_FILE_BYTES = 25 * 1024 * 1024
 _MAX_XLSX_XML_TAGS = 150_000
 MAX_OOXML_MEMBERS = 2_048
@@ -63,6 +61,11 @@ def is_supported_knowledge_file(path: Path) -> bool:
         path.suffix.lower() in SUPPORTED_KNOWLEDGE_EXTENSIONS
         or path.name in SUPPORTED_KNOWLEDGE_FILENAMES
     )
+
+
+def file_extractor_version(path: Path) -> int:
+    """Version of extracted text used by the watched-file metadata cache."""
+    return _HTML_EXTRACTOR_VERSION if path.suffix.lower() in _HTML_EXTENSIONS else 0
 
 
 def _check_ooxml_archive(path: Path) -> None:
@@ -282,28 +285,10 @@ def snapshot_knowledge_file(path: Path) -> Iterator[Path]:
 
 
 def _extract_html(html_text: str) -> str:
-    """Strips script/style/nav/footer/header/aside/form/noscript/template,
-    then reads heading/paragraph/list/quote/code-block text from
-    main/article/body (whichever exists first) - same element set and
-    fallback order as graphlink_plugins/web_research/providers.py's own
-    BeautifulSoupContentExtractor, see this module's own docstring for why
-    it isn't imported directly. Falls back to the whole document's own
-    plain text when none of those elements exist (a page that is nothing
-    but, say, a bare <div> soup) - never raises just because a document
-    doesn't use semantic tags."""
+    """Keep semantic prose and table evidence in source order."""
     from bs4 import BeautifulSoup
 
-    soup = BeautifulSoup(html_text, "html.parser")
-    for element in soup(["script", "style", "nav", "footer", "header", "aside", "form", "noscript", "template"]):
-        element.decompose()
-    main = soup.find("main") or soup.find("article") or soup.body or soup
-    sections = tuple(
-        re.sub(r"\s+", " ", element.get_text(" ", strip=True))
-        for element in main.find_all(["h1", "h2", "h3", "h4", "p", "li", "blockquote", "pre"])
-        if element.get_text(" ", strip=True)
-    )
-    text = "\n".join(sections) if sections else re.sub(r"\s+", " ", main.get_text(" ", strip=True))
-    return text.strip()
+    return readable_html_text(BeautifulSoup(html_text, "html.parser"), include_h4=True).strip()
 
 
 def extract_text(path: Path) -> tuple[str, str]:

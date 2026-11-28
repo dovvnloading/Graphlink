@@ -101,5 +101,5 @@ def test_migration_adds_the_table_without_inventing_owners(db, tmp_path):
     path = tmp_path / "notes.txt"
     _file(db, path, PASSAGE)
     with closing(sqlite3.connect(db)) as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == knowledge_store.KNOWLEDGE_DB_SCHEMA_VERSION == 10
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == knowledge_store.KNOWLEDGE_DB_SCHEMA_VERSION == 11
         assert conn.execute("SELECT COUNT(*) FROM retained_sources").fetchone()[0] == 0
