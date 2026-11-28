@@ -511,11 +511,9 @@ class BeautifulSoupContentExtractor:
                 except json.JSONDecodeError:
                     text = decoded
                 title = urlsplit(payload.final_url).hostname or "JSON source"
-                sections: tuple[str, ...] = (text,)
             elif payload.content_type == "text/plain":
                 text = decoded
                 title = urlsplit(payload.final_url).hostname or "Text source"
-                sections = tuple(line.strip() for line in text.splitlines() if line.strip())
             else:
                 soup = BeautifulSoup(decoded, "html.parser")
                 publisher, published_at = html_provenance(soup, payload.final_url)
