@@ -10,6 +10,7 @@ import regex
 
 from .artifacts import digest
 from .contracts import JsonValue, PortSet, PortSpec, TableValue, TextValue
+from .ports import json_values_equal
 from .transforms import _extract, _path_tokens, _validate_json
 from .wire import decode_spec
 
@@ -30,18 +31,6 @@ class ControlBlocked(Exception):
 
 def _number(value):
     return type(value) is int or (type(value) is float and math.isfinite(value))
-
-
-def _equal(left, right):
-    if _number(left) and _number(right):
-        return left == right
-    if type(left) is not type(right):
-        return False
-    if isinstance(left, dict):
-        return left.keys() == right.keys() and all(_equal(left[k], right[k]) for k in left)
-    if isinstance(left, list):
-        return len(left) == len(right) and all(_equal(a, b) for a, b in zip(left, right))
-    return left == right
 
 
 def _data(value):
@@ -114,13 +103,13 @@ def _predicate(cfg, value):
     op = cfg["predicate"]
     data = _data(value)
     if op == "equals":
-        return _equal(data, cfg["value"])
+        return json_values_equal(data, cfg["value"])
     if op == "contains":
         target = cfg["value"]
         if isinstance(data, str):
             return isinstance(target, str) and target in data
         if isinstance(data, list):
-            return any(_equal(item, target) for item in data)
+            return any(json_values_equal(item, target) for item in data)
         return isinstance(data, dict) and isinstance(target, str) and target in data
     if op == "regex":
         if not isinstance(data, str):
