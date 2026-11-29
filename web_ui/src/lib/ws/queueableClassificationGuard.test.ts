@@ -205,9 +205,13 @@ describe("queueable intent classification (ADR-003 stage 3.6)", () => {
     }
     const cloud = sites.filter((s) => s.file.endsWith("CloudProviderSettings.tsx"));
     expect(cloud.map(({ intent, queueable }) => [intent, queueable]).sort()).toEqual([
-      ["loadApiModels", false], ["resetApiSettings", false], ["saveApiConfiguration", false],
+      ["loadApiModels", false], ["resetApiSettings", false],
       ["setProviderMode", false], ["setViewingApiProvider", true],
     ]);
+    // Credential-bearing saves require the domain response and are never queued.
+    const cloudSource = readFileSync(join(APP_SRC, "chrome", "CloudProviderSettings.tsx"), "utf8");
+    expect(cloudSource).toContain('transport.request("app-settings", "saveApiConfiguration"');
+    expect(sites.filter((s) => s.intent === "saveApiConfiguration")).toEqual([]);
     // Server scans, status probes, model checks, downloads, cancellation,
     // deletion, provider activation and live cloud actions are not safe to
     // replay after a dropped WebSocket, even when their arguments look stable.

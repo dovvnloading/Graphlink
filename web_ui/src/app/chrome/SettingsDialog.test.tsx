@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import { SettingsDialog, parseEnvLines } from "./SettingsDialog";
 import { OverlayProvider, useOverlays } from "../overlays/overlays";
 import { ExecutionLimitsProvider } from "../canvas/ExecutionLimitsContext";
-import { WsTimeoutError, type WsTransport } from "../../lib/ws/transport";
+import { WsTimeoutError, WsUnavailableError, type WsTransport } from "../../lib/ws/transport";
 import { ConfirmDialog } from "../ui/ConfirmDialog";
 
 // R7.4a: the first dedicated test file for SettingsDialog.tsx - recon for
@@ -149,7 +149,7 @@ function makeTransport() {
     request: (topic: string, intent: string, args: unknown[] = [], timeoutMs?: number) => {
       intents.push([topic, intent, args]);
       requests.push([topic, intent, args, timeoutMs]);
-      return Promise.resolve(null);
+      return Promise.resolve(intent === "saveApiConfiguration" ? "saved" : null);
     },
   } as unknown as WsTransport;
   return {
@@ -541,6 +541,57 @@ describe("SettingsDialog", () => {
       },
     ]]);
     expect(screen.getByLabelText("API key")).toHaveValue("");
+  });
+
+  it("freezes provider fields until settlement and shows success across the authoritative remount", async () => {
+    const { user, push, transport } = setup();
+    await goToApiEndpoint(user, push);
+    let finish!: (value: unknown) => void;
+    const request = vi.spyOn(transport, "request").mockImplementationOnce(() =>
+      new Promise(resolve => { finish = resolve; }));
+    await user.type(screen.getByLabelText("API key"), "dummy-key");
+    await user.type(screen.getByLabelText("Default text model"), "new-model");
+    await user.click(screen.getByRole("button", { name: "Save and activate" }));
+    expect(screen.getByLabelText("API key")).toHaveValue("dummy-key");
+    expect(screen.getByLabelText("Default text model")).toBeDisabled();
+    expect(screen.getByRole("button", { name: "API provider" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Reset API settings" })).toBeDisabled();
+    await user.click(screen.getByRole("button", { name: "Saving…" }));
+    expect(request).toHaveBeenCalledTimes(1);
+    act(() => push({ ...snapshot, activeSection: "api endpoint", apiModels: { task_chat: "new-model" },
+      apiKeyConfigured: { openai: true }, apiKeySource: { openai: "stored" } }));
+    expect(screen.getByLabelText("Default text model")).toBeDisabled();
+    await act(async () => finish("saved"));
+    expect(screen.getByText("Provider settings saved")).toBeVisible();
+    expect(screen.getByLabelText("Default text model")).toHaveValue("new-model");
+    expect(screen.getByLabelText("Default text model")).toBeEnabled();
+    expect(screen.getByLabelText("API key")).toHaveValue("");
+  });
+
+  it.each([
+    { result: "refused", title: "Provider settings were not saved" },
+    { result: new WsUnavailableError("not connected"), title: "Provider settings were not saved" },
+    { result: new WsTimeoutError("dummy-secret-must-not-leak"), title: "Could not confirm the provider save" },
+    { result: "unknown", title: "Could not confirm the provider save" },
+  ])("keeps non-secret drafts and explains recovery: $title", async ({ result, title }) => {
+    const { user, push, transport } = setup();
+    await goToApiEndpoint(user, push);
+    const request = vi.spyOn(transport, "request").mockImplementationOnce(() =>
+      result instanceof Error ? Promise.reject(result) : Promise.resolve(result));
+    await user.type(screen.getByLabelText("API key"), "dummy-key");
+    await user.type(screen.getByLabelText("Default text model"), "my-draft");
+    await user.click(screen.getByRole("button", { name: "Save and activate" }));
+    expect(await screen.findByText(title)).toBeVisible();
+    expect(screen.getByLabelText("Default text model")).toHaveValue("my-draft");
+    expect(screen.getByLabelText("Default text model")).toBeEnabled();
+    expect(screen.getByLabelText("API key")).toHaveValue("");
+    expect(screen.getByText(/Re-enter your API key if required/)).toBeVisible();
+    expect(screen.queryByText(/dummy-secret-must-not-leak/)).toBeNull();
+    expect(request).toHaveBeenCalledTimes(1);
+    await user.type(screen.getByLabelText("API key"), "replacement");
+    await user.click(screen.getByRole("button", { name: "Save and activate" }));
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(await screen.findByText("Provider settings saved")).toBeVisible();
   });
 
   it("preserves existing task assignments and sends only explicit overrides", async () => {

@@ -695,12 +695,13 @@ def test_save_api_configuration_rejects_missing_api_key(manager):
     bus.register_topic("notification", notifications.payload)
     register_settings(bus, manager, notifications)
 
-    asyncio.run(
+    result = asyncio.run(
         bus.dispatch_intent(
             "app-settings", "saveApiConfiguration", [config.API_PROVIDER_OPENAI, "https://x/v1", "", _six_task_models()]
         )
     )
 
+    assert result == "refused"
     assert manager.get_openai_key() == ""
     assert notifications.msg_type == "warning"
     assert "API Key" in notifications.message
@@ -712,7 +713,7 @@ def test_save_api_configuration_rejects_missing_required_model(manager):
     bus.register_topic("notification", notifications.payload)
     register_settings(bus, manager, notifications)
 
-    asyncio.run(
+    result = asyncio.run(
         bus.dispatch_intent(
             "app-settings",
             "saveApiConfiguration",
@@ -720,6 +721,7 @@ def test_save_api_configuration_rejects_missing_required_model(manager):
         )
     )
 
+    assert result == "refused"
     assert manager.get_openai_key() == ""
     assert notifications.msg_type == "warning"
     assert config.TASK_CHAT in notifications.message
@@ -784,7 +786,7 @@ def test_save_api_configuration_does_not_persist_when_provider_init_fails(manage
     settings_module.api_provider._build_api_client = _boom
     try:
         register_settings(bus, manager, notifications)
-        asyncio.run(
+        result = asyncio.run(
             bus.dispatch_intent(
                 "app-settings",
                 "saveApiConfiguration",
@@ -794,6 +796,7 @@ def test_save_api_configuration_does_not_persist_when_provider_init_fails(manage
     finally:
         settings_module.api_provider._build_api_client = original
 
+    assert result == "unknown"
     assert manager.get_openai_key() == ""  # rejected key must not overwrite the last known-good profile
     assert notifications.msg_type == "error"
     assert "bad endpoint" in notifications.message
@@ -807,12 +810,13 @@ def test_save_api_configuration_persists_on_success_and_routes_task_models(manag
     register_settings(bus, manager, notifications)
 
     models = _six_task_models()
-    asyncio.run(
+    result = asyncio.run(
         bus.dispatch_intent(
             "app-settings", "saveApiConfiguration", [config.API_PROVIDER_OPENAI, "https://x/v1", "sk-test", models]
         )
     )
 
+    assert result == "saved"
     assert manager.get_api_provider() == config.API_PROVIDER_OPENAI
     assert manager.get_openai_key() == "sk-test"
     assert manager.get_api_models(config.API_PROVIDER_OPENAI) == models

@@ -119,7 +119,7 @@ def register_settings_api_provider_intents(
         profile = CLOUD_PROVIDERS.get(str(provider))
         if profile is None:
             await notify("Choose a provider from the directory.", "warning")
-            return
+            return "refused"
         key = ""
         try:
             endpoint = profile.endpoint(base_url if isinstance(base_url, str) else "")
@@ -136,12 +136,13 @@ def register_settings_api_provider_intents(
             await asyncio.to_thread(run_locked, persist_and_activate)
         except ValueError as exc:
             await notify(redact_secret(str(exc), key), "warning")
-            return
+            return "refused"
         except Exception as exc:
             await notify(f"Failed to save the API provider: {redact_secret(str(exc), key)}", "error")
-            return
+            return "unknown"
         await notify(f"API settings for {provider} have been saved.", "success")
         await publish_configuration()
+        return "saved"
 
     async def reset_api_settings():
         def reset():
