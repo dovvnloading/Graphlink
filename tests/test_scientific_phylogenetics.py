@@ -99,6 +99,67 @@ def test_reroot_outgroup_and_midpoint_keep_tip_distances():
                                   "mode": "unrooted"})["values"]["robinson_foulds"] == 0
 
 
+@pytest.mark.parametrize("method,tip_length", [("outgroup", 1), ("midpoint", 10**12)])
+@pytest.mark.parametrize("root_length", [499_999_999_999, 500_000_000_000])
+def test_reroot_at_branch_length_boundary_preserves_exact_paths(method, tip_length, root_length):
+    tree = f"((A:{tip_length},B:1):{root_length},C:{root_length});"
+    expected = {("A", "B"): tip_length + 1,
+                ("A", "C"): tip_length + 2 * root_length,
+                ("B", "C"): 1 + 2 * root_length}
+    assert pairs(tree) == expected
+    result = phy.reroot_tree({"tree": tree, "method": method, "outgroup": "A"})
+    newick = result["values"]["newick"]
+    assert phy.parse_newick({"tree": newick})["values"]["newick"] == newick
+    assert pairs(newick) == expected
+    assert result["values"]["total_branch_length"] == tip_length + 1 + 2 * root_length
+
+
+@pytest.mark.parametrize("method,tip_length", [("outgroup", 1), ("midpoint", 10**12)])
+@pytest.mark.parametrize("root_length", [500_000_000_001, 600_000_000_000])
+def test_reroot_rejects_out_of_range_derived_edge(method, tip_length, root_length):
+    tree = f"((A:{tip_length},B:1):{root_length},C:{root_length});"
+    # Each input edge is valid, even though some tip distances exceed 1e12.
+    assert pairs(tree)["A", "C"] == tip_length + 2 * root_length
+    with pytest.raises(ValueError, match="Generated Newick branch length.*supported range"):
+        phy.reroot_tree({"tree": tree, "method": method, "outgroup": "A"})
+
+
+@pytest.mark.parametrize("tree,expected", [
+    ("((A,B),C);", "(A,(B,C));"),
+    ("((A:1,B:2),C:1000000000000);", "(A:0.5,(B:2,C):0.5);"),
+])
+def test_outgroup_reroot_keeps_unspecified_lengths(tree, expected):
+    result = phy.reroot_tree({"tree": tree, "method": "outgroup", "outgroup": "A"})
+    assert result["values"]["newick"] == expected
+    assert result["values"]["total_branch_length"] == "undefined (missing branch lengths)"
+    assert phy.parse_newick({"tree": expected})["values"]["branch_lengths_complete"] == "no"
+
+
+@pytest.mark.parametrize("length", [-1.0, math.inf, -math.inf, math.nan, 1e12 + 1])
+def test_newick_serializer_rejects_invalid_derived_lengths(length):
+    root = phy._Node(children=[phy._Node("A", length), phy._Node("B", 0.0)])
+    with pytest.raises(ValueError, match="Generated Newick branch length.*supported range"):
+        phy._newick(root)
+
+
+@pytest.mark.parametrize("length", [-0.0, 0.0, math.nextafter(0.0, math.inf), 1e12])
+def test_newick_serializer_roundtrips_valid_boundary_lengths(length):
+    root = phy._Node(children=[phy._Node("A", length), phy._Node("B", 0.0)])
+    assert pairs(phy._newick(root)) == {("A", "B"): length}
+
+
+@pytest.mark.parametrize("infer", [phy.upgma, phy.neighbor_joining])
+def test_distance_tree_at_matrix_limit_is_reusable(infer):
+    matrix = [[0, 1e12, 1e12], [1e12, 0, 0], [1e12, 0, 0]]
+    result = infer({"taxa": '["A", "B", "C"]', "distances": matrix})
+    assert pairs(result["values"]["newick"]) == {("A", "B"): 1e12, ("A", "C"): 1e12, ("B", "C"): 0}
+
+
+def test_newick_parser_still_rejects_over_limit_input():
+    with pytest.raises(ValueError, match="finite supported range"):
+        phy.parse_newick({"tree": "(A:1000000000001,B:1);"})
+
+
 def test_robinson_foulds_rooted_and_unrooted_with_polytomies():
     left = "((A,B),(C,D));"
     right = "((A,C),(B,D));"
