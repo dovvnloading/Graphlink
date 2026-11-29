@@ -372,47 +372,55 @@ function ModelInputs({
 function OutputGallery({ media, id }: { media: MediaState; id: string }) {
   const jobs = media.history || [];
   const [showOlderJobs, setShowOlderJobs] = useState(false);
-  const renderJob = (job: MediaJob, index: number) => (
-    <div className="fal-studio-job" key={job.requestId || String(index)}>
-      <div className="fal-studio-job-heading">
-        <span><Icon name={iconFor(job.mode)} size="sm" /> <strong>{job.modelName || job.modelId}</strong></span>
-        <time>{dateString(job.createdAt)}</time>
+  const renderJob = (job: MediaJob, index: number) => {
+    const requestId = typeof job.requestId === "string" ? job.requestId : "";
+    const createdAt = typeof job.createdAt === "string" ? job.createdAt : "";
+    const identity = new URLSearchParams({ request_id: requestId, created_at: createdAt });
+    // Old entries without either identity retain their explicit source links,
+    // but cannot safely address a cached inline image.
+    const hasIdentity = Boolean(requestId || createdAt);
+    return (
+      <div className="fal-studio-job" key={hasIdentity ? identity.toString() : String(index)}>
+        <div className="fal-studio-job-heading">
+          <span><Icon name={iconFor(job.mode)} size="sm" /> <strong>{job.modelName || job.modelId}</strong></span>
+          <time>{dateString(job.createdAt)}</time>
+        </div>
+        {job.prompt && <p className="fal-studio-job-prompt">{job.prompt}</p>}
+        <div className="fal-studio-asset-grid">
+          {job.outputs?.map((item, i) => {
+            if (!safeAssetUrl(item.url)) return null;
+            const proxyUrl = withAuthToken("/api/fal-media/preview/" + encodeURIComponent(id) + "/job/" + i + "?" + identity);
+            return <div key={item.url} className="fal-studio-asset">
+              {item.kind === "image" && hasIdentity && safeInlineMediaUrl(item.url) ? (
+                <img src={proxyUrl} alt={job.prompt || "Generated image"} loading="lazy"
+                  referrerPolicy="no-referrer" onError={(event) => { event.currentTarget.hidden = true; }} />
+              ) : item.kind === "video" && safeInlineMediaUrl(item.url) ? (
+                // Fal does not guarantee a caption track for generated video.
+                // eslint-disable-next-line jsx-a11y/media-has-caption
+                <video src={item.url} controls playsInline preload="metadata" className="nowheel"
+                  aria-label={job.prompt || "Generated video"} />
+              ) : item.kind === "audio" && safeInlineMediaUrl(item.url) ? (
+                // Audio generation has no guaranteed transcript.
+                // eslint-disable-next-line jsx-a11y/media-has-caption
+                <audio src={item.url} controls preload="none" className="nowheel"
+                  aria-label={job.prompt || "Generated audio"} />
+              ) : <p className="fal-studio-quiet">Inline preview unavailable. Open the source link to view this asset.</p>}
+              <a href={item.url} target="_blank" rel="noreferrer"
+                aria-label={"Open generated " + item.kind + " " + (i + 1) + " in a new tab"}>
+                <Icon name="external-link" size="xs" /> Open {item.kind}
+              </a>
+            </div>;
+          })}
+          {!job.resultPreview && (!job.outputs || job.outputs.length === 0) &&
+            <p className="fal-studio-quiet">The model returned no downloadable media URLs.</p>}
+        </div>
+        {typeof job.resultPreview === "string" && job.resultPreview.length > 0 &&
+          <StudioDisclosure className="fal-studio-result" label="Model response" defaultOpen={!job.outputs?.length}>
+            <pre className="nowheel nodrag">{job.resultPreview}</pre>
+          </StudioDisclosure>}
       </div>
-      {job.prompt && <p className="fal-studio-job-prompt">{job.prompt}</p>}
-      <div className="fal-studio-asset-grid">
-        {job.outputs?.map((item, i) => {
-          if (!safeAssetUrl(item.url)) return null;
-          const proxyUrl = withAuthToken("/api/fal-media/preview/" + encodeURIComponent(id) + "/" + index + "/" + i);
-          return <div key={item.url} className="fal-studio-asset">
-            {item.kind === "image" && safeInlineMediaUrl(item.url) ? (
-              <img src={proxyUrl} alt={job.prompt || "Generated image"} loading="lazy"
-                referrerPolicy="no-referrer" onError={(event) => { event.currentTarget.hidden = true; }} />
-            ) : item.kind === "video" && safeInlineMediaUrl(item.url) ? (
-              // Fal does not guarantee a caption track for generated video.
-              // eslint-disable-next-line jsx-a11y/media-has-caption
-              <video src={item.url} controls playsInline preload="metadata" className="nowheel"
-                aria-label={job.prompt || "Generated video"} />
-            ) : item.kind === "audio" && safeInlineMediaUrl(item.url) ? (
-              // Audio generation has no guaranteed transcript.
-              // eslint-disable-next-line jsx-a11y/media-has-caption
-              <audio src={item.url} controls preload="none" className="nowheel"
-                aria-label={job.prompt || "Generated audio"} />
-            ) : <p className="fal-studio-quiet">Inline preview unavailable. Open the source link to view this asset.</p>}
-            <a href={item.url} target="_blank" rel="noreferrer"
-              aria-label={"Open generated " + item.kind + " " + (i + 1) + " in a new tab"}>
-              <Icon name="external-link" size="xs" /> Open {item.kind}
-            </a>
-          </div>;
-        })}
-        {!job.resultPreview && (!job.outputs || job.outputs.length === 0) &&
-          <p className="fal-studio-quiet">The model returned no downloadable media URLs.</p>}
-      </div>
-      {typeof job.resultPreview === "string" && job.resultPreview.length > 0 &&
-        <StudioDisclosure className="fal-studio-result" label="Model response" defaultOpen={!job.outputs?.length}>
-          <pre className="nowheel nodrag">{job.resultPreview}</pre>
-        </StudioDisclosure>}
-    </div>
-  );
+    );
+  };
   return (
     <section className="fal-studio-gallery" aria-label="Generated media library">
       <div className="fal-studio-section-heading"><h4>Outputs <Badge>{formatCount(jobs.length)}</Badge></h4></div>
