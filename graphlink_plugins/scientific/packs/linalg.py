@@ -510,7 +510,15 @@ def _pca(data):
     m, n = _shape(a, observations=True)
     if scaling not in ("center", "standardize"):
         raise ValueError("PCA scaling must be 'center' or 'standardize'.")
-    matrix, global_scale = _scaled(a)
+    if scaling == "standardize":
+        # Compare variation with each feature's own magnitude, not the units of
+        # another feature. Zero columns remain zero for the constant guard.
+        feature_units = [max(abs(row[j]) for row in a) for j in range(n)]
+        global_scale = max(feature_units)
+        matrix = [[x/scale if scale else 0.0 for x, scale in zip(row, feature_units)] for row in a]
+    else:
+        matrix, global_scale = _scaled(a)
+        feature_units = [global_scale]*n
     if not global_scale:
         raise ValueError("PCA needs variation; the all-zero data matrix is constant.")
     means_scaled = [math.fsum(matrix[i][j]/m for i in range(m)) for j in range(n)]
@@ -532,10 +540,12 @@ def _pca(data):
     variances = [_number(((s*unit)**2)/(m-1), "Explained variance") for s in singular]
     total = math.fsum(variances)
     explained = [v/total for v in variances]
-    means = [_number(x*global_scale, "PCA mean") for x in means_scaled]
+    means = [_number(x*scale, "PCA mean") for x, scale in zip(means_scaled, feature_units)]
     # Feature standard deviations describe the original measurements in both
     # modes; only the PCA score normalization depends on the chosen scaling.
-    feature_scales = [_number(s*global_scale, "PCA standard deviation") for s in stdev]
+    feature_scales = [_number(s*scale, "PCA standard deviation") for s, scale in zip(stdev, feature_units)]
+    if scaling == "standardize" and any(s == 0.0 for s in feature_scales):
+        raise ValueError("PCA standard deviation underflows to zero in original feature units.")
     rank, condition, _ = _spectral_info(singular, m, n)
     return {"summary": "PCA by economy SVD of column-centered data (optional sample-standard-deviation scaling).",
             "values": {"observations": m, "features": n, "components": k, "numerical_rank": rank,

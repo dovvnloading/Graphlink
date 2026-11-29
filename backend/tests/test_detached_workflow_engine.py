@@ -7,6 +7,7 @@ import sqlite3
 from contextlib import closing
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 
 import pytest
 
@@ -198,10 +199,22 @@ def test_mid_step_cancel_and_preserved_results(tmp_path):
 
 
 @pytest.mark.parametrize("limit", ["cost", "steps", "duration"])
-def test_run_caps(tmp_path, limit):
+def test_run_caps(tmp_path, monkeypatch, limit):
     async def scenario():
         limits = {"cost": RunLimits(cost_usd=0.25), "steps": RunLimits(max_steps=1),
                   "duration": RunLimits(wall_time_seconds=0.75)}[limit]
+        if limit == "duration":
+            # SQLite checkpoints under Windows xdist/coverage can exhaust a
+            # short real-time budget before either adapter runs. Control only
+            # the scheduler's clock; keep real asyncio timers and hang guards.
+            clock = SimpleNamespace(now=0.0)
+            loop = asyncio.get_running_loop()
+            scheduler_loop = SimpleNamespace(
+                time=lambda: clock.now, create_task=loop.create_task, create_future=loop.create_future,
+            )
+            scheduler_asyncio = SimpleNamespace(**vars(asyncio))
+            scheduler_asyncio.get_running_loop = lambda: scheduler_loop
+            monkeypatch.setattr("backend.workflow.engine.asyncio", scheduler_asyncio)
         engine, ws, local, cloud, *_ = _engine(tmp_path / "chats.db", limits=limits)
         adapter = "cloud" if limit == "cost" else "local"
         spec = _spec(engine.registry, [
@@ -212,16 +225,22 @@ def test_run_caps(tmp_path, limit):
         params = {"text": TextValue("preserved")}
         preview = engine.preview(spec, params)
         token = engine.approve(ws, preview) if preview.requires_approval else None
-        record = await asyncio.wait_for(engine.wait(
-            ws, engine.start(ws, spec, params, approval_token=token),
-        ), timeout=HANG_GUARD_SECONDS)
+        run_id = engine.start(ws, spec, params, approval_token=token)
+        if limit == "duration":
+            # Expire the budget only after the first result is committed and
+            # the second adapter is actually in flight, not after a wall sleep.
+            await _until(lambda: "second" in local.started)
+            clock.now = limits.wall_time_seconds + 1.0
+        record = await asyncio.wait_for(engine.wait(ws, run_id), timeout=HANG_GUARD_SECONDS)
         assert record["status"] == "failed"
         assert ("step limit" if limit == "steps" else f"{limit} limit") in record["error"]
         assert record["steps"]["first"]["status"] == "completed"
         assert record["outputs"]["text"]["text"] == "preserved"
         assert "third" not in local.started + cloud.started
         if limit == "duration":
+            assert local.started == ["first", "second"]
             assert local.cancelled == ["second"]
+            assert record["steps"]["second"]["status"] == "cancelled"
         elif limit == "cost":
             assert cloud.started == ["first"] and record["cost_usd"] == 0.25
         else:
