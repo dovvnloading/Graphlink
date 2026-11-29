@@ -16,8 +16,9 @@ import type { OverlayContextValue } from "../overlays/overlays";
 function makeStore(
   nodes: Array<{ id: string; x: number; y: number; title: string; kind: string }> = [],
   hasSavedChat = false,
+  pins: typeof initialSceneState.pins = [],
 ) {
-  const scene = { ...initialSceneState, nodes, pins: [], hasSavedChat };
+  const scene = { ...initialSceneState, nodes, pins, hasSavedChat };
   return {
     getScene: () => scene,
     getSpawnPoint: () => ({ x: 135, y: -24 }),
@@ -426,6 +427,20 @@ describe("requestNewChat", () => {
     await requestNewChat(store, confirmFn);
     expect(confirmFn).not.toHaveBeenCalled();
     expect(store.newChat).toHaveBeenCalledTimes(1);
+  });
+
+  it("requires consent for an unsaved pin-only canvas", async () => {
+    const store = makeStore([], false, [{ id: "p1", title: "Waypoint", note: "Review", x: 20, y: 40 }]);
+    const confirmFn = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    // @ts-expect-error - test double
+    await requestNewChat(store, null);
+    // @ts-expect-error - test double
+    await requestNewChat(store, confirmFn);
+    expect(store.newChat).not.toHaveBeenCalled();
+    // @ts-expect-error - test double
+    await requestNewChat(store, confirmFn);
+    expect(confirmFn).toHaveBeenCalledTimes(2);
+    expect(store.newChat).toHaveBeenCalledOnce();
   });
 
   it("asks even when a previously saved chat has an empty canvas", async () => {

@@ -49,7 +49,11 @@ mathematically indeterminate, so do not interpret its numerical value.
 `(i, Ω, ω)`, mean anomaly *M₀* at epoch `epoch_jd`, and a target JD, the mean
 motion is `n = √(G M/a³)` and `M = M₀ + n Δt`. For an **elliptic orbit only**
 `0 ≤ e < 1`, the code solves `E − e sin E = M` with guarded **Newton
-iteration** (bracket/bisection fallback) to a small residual, then rotates
+iteration** (bracket/bisection fallback) to floating-point phase resolution.
+Exact periapsis and apoapsis are handled analytically; signed phase reduction
+and cancellation-resistant residual, derivative and half-angle expressions
+preserve accuracy near periapsis even as eccentricity approaches one. The
+solver reports an error if it cannot converge. The code then rotates
 `[a(cos E−e), a√(1−e²)sin E, 0]` and its analytic derivative into Cartesian
 axes using `R₃(Ω) R₁(i) R₃(ω)`. The specified central mass is in solar masses;
 small-body mass and all perturbations are neglected. The output Cartesian

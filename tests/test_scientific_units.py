@@ -58,6 +58,10 @@ def test_exact_dimensions_and_factors(symbol, dimensions, scale):
 
 @pytest.mark.parametrize(("source", "target", "value", "expected"), [
     ("km/h", "m/s", 72, 20),
+    ("(kg/m^3)*(m/s)", "kg/(m^2*s)", 3, 3),
+    ("kg/(m^2*s)", "(kg/m^3)*(m/s)", 3, 3),
+    ("(g/cm^3)*(m/s)", "kg/(m^2*s)", 2, 2000),
+    ("kg/(m^2*s)", "(g/cm^3)*(m/s)", 2000, 2),
     ("m/s", "km/h", 1, 3.6),
     ("kWh", "MJ", 2, 7.2),
     ("N", "kg*m/s^2", 5, 5),

@@ -96,13 +96,17 @@ function OpenLibraryButton() {
   return <button type="button" onClick={() => overlays.open("library", "dialog")}>open library</button>;
 }
 
-function setup(dirty = false) {
+function setup(dirty = false, pinOnly = false) {
   const user = userEvent.setup();
   const fake = makeTransport();
   const cancelWorkspacePreview = vi.fn();
   const store = {
     cancelWorkspacePreview,
-    getScene: () => ({ ...initialSceneState, nodes: dirty ? [{ id: "dirty" }] : [] }),
+    getScene: () => ({
+      ...initialSceneState,
+      nodes: dirty ? [{ id: "dirty" }] : [],
+      pins: pinOnly ? [{ id: "p1", title: "Waypoint", note: "Review", x: 20, y: 40 }] : [],
+    }),
   } as unknown as SceneStore;
   render(
     <OverlayProvider>
@@ -273,8 +277,8 @@ describe("ChatLibraryDialog on the kit", () => {
     await waitFor(() => expect(intents).toContainEqual(["app-chat-library", "deleteChat", [1]]));
   });
 
-  it("requires confirmation to navigate away from a populated scene", async () => {
-    const { user, intents, cancelWorkspacePreview } = setup(true);
+  it.each(["nodes", "pins"])("requires confirmation to navigate away from a scene with %s", async (content) => {
+    const { user, intents, cancelWorkspacePreview } = setup(content === "nodes", content === "pins");
     await user.click(screen.getByText("open library"));
     await user.click(screen.getByRole("button", { name: /Open chat "First chat"/ }));
     expect(await screen.findByRole("dialog", { name: "Open another chat?" })).toBeInTheDocument();
@@ -345,8 +349,8 @@ describe("ChatLibraryDialog on the kit", () => {
     expect(intents.some((entry) => entry[1] === "loadChat")).toBe(false);
   });
 
-  it("asks before a new chat from a populated canvas and does not dispatch before consent", async () => {
-    const { user, intents, cancelWorkspacePreview } = setup(true);
+  it.each(["nodes", "pins"])("asks before a new chat from a canvas with %s and waits for consent", async (content) => {
+    const { user, intents, cancelWorkspacePreview } = setup(content === "nodes", content === "pins");
     await user.click(screen.getByText("open library"));
     await user.click(screen.getByRole("button", { name: "New chat" }));
     expect(await screen.findByRole("dialog", { name: "Start a new chat?" })).toBeInTheDocument();

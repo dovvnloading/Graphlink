@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import math
 from collections import Counter
+from fractions import Fraction
 
 from graphlink_plugins.scientific.core import Citation, Field, Operation
 from graphlink_plugins.scientific.packs.population_dynamics import OPERATIONS as _POPULATION_OPERATIONS
@@ -453,6 +454,8 @@ def kaplan_meier_logrank(data):
     survival = [1.0, 1.0]
     greenwood = [0.0, 0.0]
     median = ["not reached", "not reached"]
+    # A rounded curve value can lie just above an exact 1/2 crossing.
+    exact_survival = [Fraction(1)] * 2
     obs_a = expected_a = variance = 0.0
     rows, xs, ys = [], [0.0], [1.0]
     curve_times = [[0.0], [0.0]]
@@ -473,8 +476,10 @@ def kaplan_meier_logrank(data):
                 survival[i] *= 1 - deaths[i] / old_risk
                 if deaths[i] < old_risk:
                     greenwood[i] += deaths[i] / (old_risk * (old_risk - deaths[i]))
-                if median[i] == "not reached" and survival[i] <= .5:
-                    median[i] = t
+                if median[i] == "not reached":
+                    exact_survival[i] *= Fraction(old_risk - deaths[i], old_risk)
+                    if exact_survival[i] <= Fraction(1, 2):
+                        median[i] = t
             if deaths[i] or censored[i]:
                 curve_times[i].append(t)
                 curve_survival[i].append(survival[i])

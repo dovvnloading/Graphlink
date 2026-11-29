@@ -448,6 +448,10 @@ class SceneDocument(
             ops.append({"op": "setMeta", "meta": meta})
         return ops
 
+    def has_authored_content(self) -> bool:
+        """Whether the canvas contains nodes or independently authored navigation pins."""
+        return bool(self.nodes or self.pins.records)
+
     # -- nodes -------------------------------------------------------------
 
     def add_node(self, x: float, y: float, title: str = "") -> SceneNode:
