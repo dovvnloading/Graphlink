@@ -19,10 +19,13 @@ export function registerNewChatConfirm(confirm: NewChatConfirm): () => void {
   };
 }
 
+/** Pins are authored canvas content even when there are no nodes. */
+export function needsCanvasNavigationConfirmation(scene: ReturnType<SceneStore["getScene"]>): boolean {
+  return scene.nodes.length > 0 || scene.pins.length > 0 || scene.hasSavedChat;
+}
+
 export async function requestNewChat(store: SceneStore, confirmFn: NewChatConfirm | null = providers.at(-1) ?? null): Promise<void> {
-  const scene = store.getScene();
-  const nothingToLose = scene.nodes.length === 0 && !scene.hasSavedChat;
-  if (!nothingToLose) {
+  if (needsCanvasNavigationConfirmation(store.getScene())) {
     if (!confirmFn || !(await confirmFn({
       title: "Start a new chat?",
       body: "Your current edits will be saved before switching.",

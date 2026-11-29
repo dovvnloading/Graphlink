@@ -4478,3 +4478,188 @@ def test_workflow_receipts_and_online_backup_are_owner_only(db_path):
     assert db_backup.restore_from_newest_backup(db_path, required_table="workflow_runs") == backup
     assert stat.S_IMODE(db_path.stat().st_mode) == 0o600
     assert chat_library_module.load_workflow_run(db_path, graph_id, run["runId"]) is not None
+
+
+# -- Pin-only canvases are independently authored graphs (#1191) ------------
+
+
+def _add_waypoint(document):
+    return document.pins.add(title="Research waypoint", note="Review next", x=20.5, y=-40.25)
+
+
+def test_save_pin_only_canvas_round_trips_complete_record(db_path):
+    bus, document, notifications = _bus_with_canvas(db_path)
+    pin = _add_waypoint(document)
+    assert not document.nodes and document.current_chat_id is None
+
+    assert asyncio.run(bus.dispatch_intent("app-chat-library", "saveChat", [])) is True
+    [row] = get_all_chats(db_path)
+    assert document.current_chat_id == row["id"]
+    assert notifications.msg_type == "success"
+    assert load_pins_rows(db_path, row["id"]) == [pin.to_mapping()]
+
+    other_bus, restored, _ = _bus_with_canvas(db_path)
+    asyncio.run(other_bus.dispatch_intent("app-chat-library", "loadChat", [row["id"]]))
+    assert restored.current_chat_id == row["id"]
+    assert not restored.nodes
+    assert restored.pins.records == (pin,)
+
+
+def test_autosave_pin_only_canvas_skips_unchanged_tick(db_path, monkeypatch):
+    bus, document, notifications = _bus_with_canvas(db_path)
+    pin = _add_waypoint(document)
+    asyncio.run(autosave_tick(bus, db_path, document, notifications, bus.chat_save_state))
+
+    [row] = get_all_chats(db_path)
+    assert document.current_chat_id == row["id"]
+    assert load_pins_rows(db_path, row["id"]) == [pin.to_mapping()]
+    assert not notifications.visible
+    assert bus.chat_save_state["digest"] is not None
+
+    writes = []
+    real_save = autosave_module.save_chat_atomically_row
+
+    def count_save(*args, **kwargs):
+        writes.append(args)
+        return real_save(*args, **kwargs)
+
+    monkeypatch.setattr(autosave_module, "save_chat_atomically_row", count_save)
+    asyncio.run(autosave_tick(bus, db_path, document, notifications, bus.chat_save_state))
+    assert writes == []
+    assert len(get_all_chats(db_path)) == 1
+
+    edited = document.pins.update(pin.pin_id, title="Updated waypoint", note="Review again")
+    asyncio.run(autosave_tick(bus, db_path, document, notifications, bus.chat_save_state))
+    assert len(writes) == 1
+    assert load_pins_rows(db_path, row["id"]) == [edited.to_mapping()]
+
+
+@pytest.mark.parametrize("intent", ["newChat", "loadChat"])
+@pytest.mark.parametrize("fail_save", [False, True])
+def test_navigation_preserves_unsaved_pin_only_canvas(db_path, monkeypatch, intent, fail_save):
+    bus, document, notifications = _bus_with_canvas(db_path)
+    other_id, _ = save_chat_atomically_row(db_path, None, "Other graph", {"nodes": []}, [], [])
+    pin = _add_waypoint(document)
+    assert document.current_chat_id is None
+
+    if fail_save:
+        def fail_write(*args, **kwargs):
+            raise OSError("disk unavailable")
+
+        monkeypatch.setattr(chat_library_module, "save_chat_atomically_row", fail_write)
+
+    args = [other_id] if intent == "loadChat" else []
+    asyncio.run(bus.dispatch_intent("app-chat-library", intent, args))
+
+    if fail_save:
+        assert document.current_chat_id is None
+        assert document.pins.records == (pin,)
+        assert len(get_all_chats(db_path)) == 1
+        assert notifications.visible and notifications.msg_type == "error"
+    else:
+        assert document.current_chat_id == (other_id if intent == "loadChat" else None)
+        assert document.pins.records == ()
+        [saved] = [row for row in get_all_chats(db_path) if row["id"] != other_id]
+        assert load_pins_rows(db_path, saved["id"]) == [pin.to_mapping()]
+
+
+@pytest.mark.parametrize("cancel", [False, True])
+@pytest.mark.parametrize("custom_workspace", [False, True])
+def test_export_workspace_includes_pin_only_canvas_only_after_confirmation(
+    db_path, tmp_path, monkeypatch, cancel, custom_workspace,
+):
+    workspace_id = (
+        create_workspace(db_path, "Pin drafts")["id"] if custom_workspace
+        else get_default_workspace_id(db_path)
+    )
+    bus, document, notifications = _bus_with_canvas(db_path)
+    asyncio.run(bus.dispatch_intent("app-chat-library", "newChat", [workspace_id]))
+    pin = _add_waypoint(document)
+    target = tmp_path / "pins.graphlink"
+    dialogs = []
+
+    async def pick_save_file(default_name, file_types=(), directory=""):
+        dialogs.append(default_name)
+        return None if cancel else str(target)
+
+    monkeypatch.setattr(native_dialogs_module, "pick_save_file", pick_save_file)
+    asyncio.run(bus.dispatch_intent("app-chat-library", "exportWorkspace", [workspace_id]))
+    assert len(dialogs) == 1
+    if cancel:
+        assert document.current_chat_id is None
+        assert get_all_chats(db_path) == []
+        assert document.pins.records == (pin,)
+        assert not target.exists() and not notifications.visible
+    else:
+        [row] = get_all_chats(db_path)
+        assert row["workspaceId"] == workspace_id
+        assert document.current_chat_id == row["id"]
+        [graph] = workspace_archive_module.read_archive(target)["chats"]
+        assert graph["pins"] == [pin.to_mapping()]
+        assert graph["data"]["nodes"] == []
+        assert notifications.msg_type == "success"
+
+
+@pytest.mark.parametrize("with_pin", [False, True])
+def test_teardown_flush_distinguishes_pin_only_and_untouched_canvas(db_path, with_pin):
+    bus, document, _ = _bus_with_canvas(db_path)
+    pin = _add_waypoint(document) if with_pin else None
+
+    chat_library_module.flush_dirty_session_before_teardown(db_path, document, bus.chat_save_state)
+
+    if with_pin:
+        [row] = get_all_chats(db_path)
+        assert document.current_chat_id == row["id"]
+        assert load_pins_rows(db_path, row["id"]) == [pin.to_mapping()]
+    else:
+        assert document.current_chat_id is None
+        assert get_all_chats(db_path) == []
+        assert bus.chat_save_state["digest"] is None
+
+
+@pytest.mark.parametrize("method", ["manual", "autosave", "teardown"])
+@pytest.mark.parametrize("content", ["pin", "node"])
+def test_saved_canvas_remains_saveable_after_last_item_removed(db_path, method, content):
+    bus, document, notifications = _bus_with_canvas(db_path)
+    if content == "pin":
+        pin = _add_waypoint(document)
+    else:
+        node = document.add_chat_node(0, 0, "One message", is_user=True)
+    assert asyncio.run(bus.dispatch_intent("app-chat-library", "saveChat", [])) is True
+    original_id = document.current_chat_id
+
+    if content == "pin":
+        document.pins.remove(pin.pin_id)
+    else:
+        document.remove_nodes([node.id])
+    assert not document.has_authored_content()
+
+    if method == "manual":
+        assert asyncio.run(bus.dispatch_intent("app-chat-library", "saveChat", [])) is True
+    elif method == "autosave":
+        asyncio.run(autosave_tick(bus, db_path, document, notifications, bus.chat_save_state))
+    else:
+        chat_library_module.flush_dirty_session_before_teardown(db_path, document, bus.chat_save_state)
+
+    [row] = get_all_chats(db_path)
+    assert row["id"] == original_id == document.current_chat_id
+    assert load_chat_row(db_path, original_id)["data"]["nodes"] == []
+    assert load_pins_rows(db_path, original_id) == []
+
+
+def test_pin_undo_redo_changes_authored_content_without_creating_empty_row(db_path):
+    bus, document, notifications = _bus_with_canvas(db_path)
+    assert not document.has_authored_content()
+    pin, _ = document.record_command("addPin", "user", lambda: _add_waypoint(document))
+    assert document.has_authored_content()
+
+    document.undo()
+    assert not document.has_authored_content()
+    asyncio.run(autosave_tick(bus, db_path, document, notifications, bus.chat_save_state))
+    assert get_all_chats(db_path) == []
+
+    document.redo()
+    assert document.has_authored_content()
+    assert document.pins.records == (pin,)
+    assert asyncio.run(bus.dispatch_intent("app-chat-library", "saveChat", [])) is True
+    assert load_pins_rows(db_path, document.current_chat_id) == [pin.to_mapping()]

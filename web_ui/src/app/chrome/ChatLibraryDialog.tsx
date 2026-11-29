@@ -19,6 +19,7 @@ import { Badge } from "../ui/Badge";
 import { useConfirm } from "../ui/ConfirmDialog";
 import { formatCount, formatRelativeTime } from "../ui/format";
 import { initialComposerState } from "./composerStore";
+import { needsCanvasNavigationConfirmation } from "./requestNewChat";
 import "./chat-library.css";
 
 const initialState: AppChatLibraryState = {
@@ -133,8 +134,7 @@ export function ChatLibraryDialog({ transport, store }: { transport: WsTransport
   const activeWorkspace = workspaces.find((workspace) => workspace.id === workspaceSettingsId);
 
   async function confirmNavigation(title: string): Promise<boolean> {
-    const scene = store.getScene();
-    if (scene.nodes.length === 0 && !scene.hasSavedChat) return true;
+    if (!needsCanvasNavigationConfirmation(store.getScene())) return true;
     return askConfirm({ title, body: "Your current edits will be saved before switching.", confirmLabel: "Continue" });
   }
 

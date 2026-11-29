@@ -2702,8 +2702,7 @@ def make_save_chat(
         if canvas_document is None:
             return False
 
-        has_any_nodes = bool(canvas_document.nodes)
-        if not has_any_nodes and canvas_document.current_chat_id is None:
+        if not canvas_document.has_authored_content() and canvas_document.current_chat_id is None:
             # Mirrors save_current_chat's own "Nothing was added to the chat
             # canvas yet." guard (manager.py:94-96) - an empty, never-saved
             # canvas has nothing worth writing a row for.
@@ -3108,7 +3107,9 @@ def make_export_workspace(
         )
 
         def active_graph_in_workspace(rows: list[dict[str, Any]]) -> bool:
-            if canvas_document is None or not (canvas_document.nodes or canvas_document.current_chat_id):
+            if canvas_document is None or (
+                not canvas_document.has_authored_content() and canvas_document.current_chat_id is None
+            ):
                 return False
             current_id = canvas_document.current_chat_id
             if current_id is not None:
@@ -3365,7 +3366,7 @@ def make_protect_current_canvas(
                 await bus.publish("notification")
             return False
         for attempt in range(4):
-            if not canvas_document.nodes and canvas_document.current_chat_id is None:
+            if not canvas_document.has_authored_content() and canvas_document.current_chat_id is None:
                 return True
             try:
                 current = build_chat_data(
@@ -3846,7 +3847,7 @@ def flush_dirty_session_before_teardown(
     backend/crash_recovery.py's own docstring on everything unhandled in
     this codebase landing somewhere durable) - not a gap, a deliberate
     choice given who could possibly observe a notification here."""
-    if not canvas_document.nodes and canvas_document.current_chat_id is None:
+    if not canvas_document.has_authored_content() and canvas_document.current_chat_id is None:
         return
 
     try:
