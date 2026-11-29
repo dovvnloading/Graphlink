@@ -2966,7 +2966,8 @@ def import_workspace_rows_atomically(
     favorite/archive flags travel with each new graph. Asset blobs are
     content-addressed, verified *before* the first write and stored before
     the SQLite transaction. A DB failure may leave harmless unreferenced
-    assets but can never leave a partially imported workspace.
+    assets but can never leave a partially imported workspace. Pinned pure
+    Workflow Library revisions are restored in that same transaction.
     """
     from backend.asset_store import content_ref
 
@@ -2985,6 +2986,10 @@ def import_workspace_rows_atomically(
         if any(not isinstance(tag, str) for tag in chat.get("tags", [])):
             raise workspace_archive.ArchiveError("Archive contains malformed graph tags.")
 
+    # The existing archive format embeds each pin in its canvas node. Validate
+    # all definitions (including externalized state) before writing assets.
+    workflow_pins = workspace_archive.collect_workflow_pins(chats, parsed["assets"].get)
+
     imported: list[tuple[int, str, dict[str, Any]]] = []
     with contextlib.closing(_connect(db_path)) as conn:
         exists = conn.execute("SELECT 1 FROM workspaces WHERE id = ?", (workspace_id,)).fetchone()
@@ -2996,6 +3001,12 @@ def import_workspace_rows_atomically(
             asset_store.put(content)
 
         with conn:
+            # Compare and restore immutable pins under the same writer lock
+            # and transaction as the graph rows; a later graph failure rolls
+            # them back too. No imported run or approval is dispatched.
+            conn.execute("BEGIN IMMEDIATE")
+            for frozen, version in workflow_pins:
+                workflow_library_store.restore_archive_pin(conn, frozen, version)
             for chat in chats:
                 title = chat["title"]
                 data = _disarm_imported_harness_permissions(chat["data"])

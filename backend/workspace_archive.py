@@ -16,6 +16,8 @@ conversations in a text editor, and recover their images without running
 anything. Base64-in-a-blob would technically round-trip and defeat that.
 
 IMPORT IS INERT. Reading an archive creates chat rows and asset files.
+The workspace importer also restores validated pure Workflow revisions pinned
+by those graphs, without transferring grants, presets or detached policies.
 Nothing in an archive can name a file outside the extraction target, cause
 code to run, or reach the network. Every entry name is validated before
 use (see _safe_member_name) because a zip is an untrusted input even when
@@ -45,6 +47,7 @@ import os
 import tempfile
 import time
 import zipfile
+from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -235,6 +238,82 @@ def _collect_externalized_plugin_refs(
             )
 
 
+def collect_workflow_pins(
+    chats: list[dict[str, Any]], read_asset: Callable[[str], bytes | None],
+) -> list[tuple[dict[str, Any], int]]:
+    """Read only canvas Workflow pins from the existing v1 archive payload.
+
+    A node already carries the frozen pure definition and library version.
+    Inline and content-addressed plugin states have the same meaning. Do
+    not scan arbitrary assets for definitions or accept detached starters.
+    """
+    from backend.session_load import _resolve_node_payload_list
+    from backend.workflow.library import canonical, validate_document
+
+    pins: dict[tuple[str, str], tuple[dict[str, Any], int]] = {}
+    versions: dict[tuple[str, int], str] = {}
+    seen_assets: set[str] = set()
+    for chat in chats:
+        data = chat.get("data")
+        if not isinstance(data, dict):
+            continue
+        for node in _resolve_node_payload_list(data):
+            if not isinstance(node, dict) or node.get("node_type") != "graph_runner.workflow":
+                continue
+            state = node.get("plugin_state")
+            if "plugin_state_asset" in node:
+                descriptor = node["plugin_state_asset"]
+                ref = descriptor.get("asset_ref") if isinstance(descriptor, dict) else None
+                if not isinstance(ref, str):
+                    raise ArchiveError("A pinned Workflow has an invalid state asset reference.")
+                if ref in seen_assets:
+                    continue
+                raw = read_asset(ref)
+                if (raw is None or len(raw) > MAX_PLUGIN_STATE_BYTES
+                        or asset_store_module.content_ref(raw) != ref):
+                    raise ArchiveError(
+                        "A pinned Workflow state asset is missing or corrupt. "
+                        "Restore the source asset and export the workspace again."
+                    )
+                try:
+                    state = json.loads(raw)
+                except (ValueError, RecursionError):
+                    raise ArchiveError("A pinned Workflow state asset is unreadable.") from None
+                seen_assets.add(ref)
+
+            try:
+                if not isinstance(state, dict):
+                    raise ValueError("Missing Workflow state.")
+                version = state.get("version")
+                if type(version) is not int or not 1 <= version <= 2**63 - 1:
+                    raise ValueError("Invalid Workflow version.")
+                embedded = state["document"]
+                frozen = validate_document(embedded)
+                # The executor compares the library document to this exact
+                # frozen snapshot. Never normalize it into a different pin.
+                if canonical(frozen) != canonical(embedded):
+                    raise ValueError("Noncanonical Workflow definition.")
+                workflow_id = frozen["spec"]["workflow_id"]
+                revision = frozen["spec"]["revision"]
+            except (KeyError, TypeError, ValueError, RecursionError):
+                raise ArchiveError(
+                    "A pinned Workflow definition or version is invalid. "
+                    "Reopen or replace that Workflow node in the source graph and export again."
+                ) from None
+
+            key = (workflow_id, revision)
+            previous = pins.get(key)
+            if (previous is not None
+                    and (previous[1] != version or canonical(previous[0]) != canonical(frozen))):
+                raise ArchiveError("The archive contains conflicting definitions for a pinned Workflow revision.")
+            version_key = (workflow_id, version)
+            if versions.get(version_key, revision) != revision:
+                raise ArchiveError("The archive contains conflicting revisions for a Workflow version.")
+            pins[key] = (frozen, version)
+            versions[version_key] = revision
+    return list(pins.values())
+
+
 def export_archive(
     archive_path: Path,
     chats: list[dict[str, Any]],
@@ -254,6 +333,12 @@ def export_archive(
     `live_assets` as real files; a ref the store has never seen is skipped
     with a warning rather than aborting the whole export - one missing
     picture must not cost the user every conversation in the archive."""
+    # Unlike an ordinary missing image, a missing Workflow snapshot would
+    # silently turn an editable archive into a non-runnable graph.
+    collect_workflow_pins(
+        chats, lambda ref: live_assets.get(ref, max_bytes=MAX_PLUGIN_STATE_BYTES)
+        if live_assets is not None else None,
+    )
     archive_path.parent.mkdir(parents=True, exist_ok=True)
     # Concurrent exports must not write the same .tmp path (or one can
     # replace the other's incomplete ZIP). The final rename is still atomic.
