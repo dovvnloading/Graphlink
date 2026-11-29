@@ -243,25 +243,57 @@ def _coordinates(data: dict) -> dict:
     }
 
 
+def _one_minus_sinc(angle: float) -> float:
+    """Evaluate 1 - sin(E)/E without cancellation at small E."""
+    if abs(angle) >= 1:
+        return 1 - math.sin(angle) / angle
+    squared = angle * angle
+    term = total = squared / 6
+    # Taylor series through E**16 / 17!; the next term is < 1 ulp at E=1.
+    for power in range(4, 18, 2):
+        term *= -squared / (power * (power + 1))
+        total += term
+    return total
+
+
 def _eccentric_anomaly(mean_rad: float, eccentricity: float) -> float:
     """Monotonic elliptic Kepler solve via bracket-guarded Newton iteration."""
-    m = (mean_rad + math.pi) % math.tau - math.pi
-    if eccentricity == 0:
-        return m
-    lo, hi = -math.pi, math.pi
-    e = m if eccentricity < 0.8 else math.copysign(math.pi, m if m else 1)
-    for _ in range(80):
-        residual = e - eccentricity * math.sin(e) - m
-        if abs(residual) < 1e-14:
-            return e
+    signed_mean = math.remainder(mean_rad, math.tau)
+    m = abs(signed_mean)
+    if eccentricity == 0 or m == 0 or m == math.pi:
+        return signed_mean
+    # Solve on [0, pi] by symmetry. E >= M and (1-e)*E <= M.
+    delta = 1 - eccentricity
+    lo, hi = m, min(math.pi, m / delta)
+    estimate = hi
+    for _ in range(128):
+        # E - e*sin(E) = E*((1-e) + e*(1-sinc(E))). Scale the residual
+        # by this positive factor to avoid cancellation and underflow near E=0.
+        factor = delta + eccentricity * _one_minus_sinc(estimate)
+        residual = estimate - m / factor
+        slope = delta + 2 * eccentricity * math.sin(estimate / 2)**2
+        correction = residual * (factor / slope)
+        # A small equation residual alone is not a forward-error bound near e=1.
+        # On [0, pi] the slope is increasing and the scaled Newton correction
+        # remains well conditioned; stop only at floating-point resolution.
+        if abs(correction) <= math.ulp(estimate):
+            return math.copysign(estimate, signed_mean)
         if residual > 0:
-            hi = e
+            hi = estimate
         else:
-            lo = e
-        slope = 1 - eccentricity * math.cos(e)
-        proposal = e - residual / slope
-        e = proposal if lo < proposal < hi and math.isfinite(proposal) else (lo + hi) / 2
-    raise ValueError("Kepler iteration failed to converge.")
+            lo = estimate
+        midpoint = lo + (hi - lo) / 2
+        if hi - lo <= 4 * math.ulp(midpoint):
+            return math.copysign(midpoint, signed_mean)
+        proposal = estimate - correction
+        estimate = proposal if lo < proposal < hi else midpoint
+    raise ValueError("Kepler iteration failed to converge at floating-point precision.")
+
+
+def _unsigned_degrees(angle: float) -> float:
+    degrees = math.degrees(angle) % 360.0
+    # A negative angle smaller than the spacing at 360 can round up to 360.
+    return 0.0 if degrees == 360.0 else degrees
 
 
 def _kepler_orbit(data: dict) -> dict:
@@ -273,14 +305,22 @@ def _kepler_orbit(data: dict) -> dict:
     _require_range(inc, "Inclination", 0, 180)
     mean_motion = math.sqrt((_MU_SUN_M3_S2 * mass) * (_DAY_S / _AU_M)**2 / (a**3 * _AU_M))
     # Equivalent to sqrt(GM_Sun*mass*day^2/(a*AU)^3) [rad/day].
-    mean = (data["mean_anomaly_epoch_deg"] * _DEG
-            + mean_motion * (data["target_jd"] - data["epoch_jd"])) % math.tau
+    # Reduce in degrees before conversion, and keep signed phases internally so
+    # tiny negative anomalies are not rounded away by wrapping to 2*pi.
+    epoch_mean = math.remainder(data["mean_anomaly_epoch_deg"], 360.0) * _DEG
+    advance = math.remainder(mean_motion * (data["target_jd"] - data["epoch_jd"]), math.tau)
+    mean = math.remainder(epoch_mean + advance, math.tau)
     anomaly = _eccentric_anomaly(mean, ecc)
-    s = math.sqrt((1 - ecc) * (1 + ecc))
-    denominator = 1 - ecc * math.cos(anomaly)
-    xp = a * (math.cos(anomaly) - ecc)
-    yp = a * s * math.sin(anomaly)
-    vxp = -a * mean_motion * math.sin(anomaly) / denominator
+    delta = 1 - ecc
+    s = math.sqrt(delta * (1 + ecc))
+    # Half-angle identities avoid subtracting nearly equal cos(E) and e or 1.
+    one_minus_cos = 2 * math.sin(anomaly / 2)**2
+    denominator = delta + ecc * one_minus_cos
+    cos_minus_ecc = delta - one_minus_cos
+    sin_anomaly = 0.0 if abs(anomaly) == math.pi else math.sin(anomaly)
+    xp = a * cos_minus_ecc
+    yp = a * s * sin_anomaly
+    vxp = -a * mean_motion * sin_anomaly / denominator
     vyp = a * mean_motion * s * math.cos(anomaly) / denominator
     node = data["ascending_node_deg"] * _DEG
     peri = data["argument_periapsis_deg"] * _DEG
@@ -290,7 +330,7 @@ def _kepler_orbit(data: dict) -> dict:
     q = (-co * sw - so * cw * ci, -so * sw + co * cw * ci, cw * si)
     pos = [xp * p[j] + yp * q[j] for j in range(3)]
     vel = [vxp * p[j] + vyp * q[j] for j in range(3)]
-    true = math.atan2(s * math.sin(anomaly), math.cos(anomaly) - ecc) % math.tau
+    true = math.atan2(s * sin_anomaly, cos_minus_ecc)
     return {
         "summary": "Unperturbed two-body elliptic orbit, Cartesian axes defined by the orbital elements; velocities in AU/day.",
         "values": {
@@ -298,9 +338,9 @@ def _kepler_orbit(data: dict) -> dict:
             "vx_au_per_day": vel[0], "vy_au_per_day": vel[1], "vz_au_per_day": vel[2],
             "radius_au": a * denominator,
             "speed_au_per_day": math.hypot(*vel),
-            "mean_anomaly_deg": math.degrees(mean),
-            "eccentric_anomaly_deg": math.degrees(anomaly % math.tau),
-            "true_anomaly_deg": math.degrees(true),
+            "mean_anomaly_deg": _unsigned_degrees(mean),
+            "eccentric_anomaly_deg": _unsigned_degrees(anomaly),
+            "true_anomaly_deg": _unsigned_degrees(true),
             "orbital_period_days": math.tau / mean_motion,
         },
     }

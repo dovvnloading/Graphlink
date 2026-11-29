@@ -126,6 +126,95 @@ def test_kepler_rotation_preserves_speed_and_radius():
     assert math.hypot(tilt["vx_au_per_day"], tilt["vy_au_per_day"], tilt["vz_au_per_day"]) == pytest.approx(tilt["speed_au_per_day"])
 
 
+@pytest.mark.parametrize("ecc", [0.0, 0.5, 0.99, 0.9999999999, math.nextafter(1.0, 0.0)])
+@pytest.mark.parametrize("angle", [0, 360, -360, 180, -180, 540])
+def test_kepler_exact_apsides(ecc, angle):
+    a = 1e8
+    got = _run("keplerian_orbit", semimajor_axis_au=a, eccentricity=ecc,
+               inclination_deg=0, ascending_node_deg=0, argument_periapsis_deg=0,
+               mean_anomaly_epoch_deg=angle, epoch_jd=2451545, target_jd=2451545)
+    sign = 1 if angle % 360 == 0 else -1
+    radius = a * (1 - sign * ecc)
+    n = math.tau / got["orbital_period_days"]
+    speed = a * n * math.sqrt((1 + sign * ecc) / (1 - sign * ecc))
+    for key in ("mean_anomaly_deg", "eccentric_anomaly_deg", "true_anomaly_deg"):
+        assert got[key] == angle % 360
+    assert got["radius_au"] == pytest.approx(radius, rel=2e-14, abs=0)
+    assert got["x_au"] == pytest.approx(sign * radius, rel=2e-14, abs=0)
+    assert got["vy_au_per_day"] == pytest.approx(sign * speed, rel=2e-14, abs=0)
+    assert got["speed_au_per_day"] == pytest.approx(speed, rel=2e-14, abs=0)
+    for key in ("y_au", "z_au", "vx_au_per_day", "vz_au_per_day"):
+        assert got[key] == 0
+
+
+# Offline 100-decimal-digit bisection of E - e*sin(E) = M (mpmath), with
+# binary64 input e and M_deg converted exactly, and high-precision trig,
+# a=1e8 AU, GM=1.32712440018e20 m^3/s^2, AU=149597870700 m, day=86400 s.
+# These positive-phase fixtures are mirrored for negative M. Geometry and
+# velocities, not merely the equation residual, are the accuracy oracle.
+@pytest.mark.parametrize("ecc, angle, expected", [
+    (0.9, 1e-16, (1.0000000000000003e-15, 4.358898943540675e-15,
+                  9999999.999999998, 7.607713832648718e-10, 9999999.999999998,
+                  -3.0023326490428065e-22, 7.498221093307428e-06, 7.498221093307428e-06)),
+    (0.9999999999, 1e-16, (9.999994095648776e-07, 0.14142119508420156,
+                           0.009999985596550706, 2.4682669436755228e-05, 0.010000016058256712,
+                           -0.0003002326055147907, 0.24327403574433207, 0.2432742210078001)),
+    (0.9999999999, 1e-12, (0.0024582338187509067, 143.51342209523895,
+                           -0.08203883519321745, 0.06067580855299447, 0.10203883683882098,
+                           -0.07232967249921476, 0.023841356263242155, 0.07615767717252478)),
+    (math.nextafter(1.0, 0.0), 1e-24, (9.006865125693081e-09, 1.208836130525641,
+                                     1.1100994662870411e-08, 2.3424543697595175e-10, 1.110346582963272e-08,
+                                     -2.435420223496815, 230.85697136047042, 230.8698172074342)),
+    (math.nextafter(1.0, 0.0), 1e-16, (0.00012534644593041824, 179.21949330507908,
+                                     -0.00023929225337775045, 3.259939234192819e-06, 0.00023931445783824292,
+                                     -1.5725407083948217, 0.010711064079379353, 1.5725771861668985)),
+])
+@pytest.mark.parametrize("direction", [1, -1])
+def test_kepler_near_periapsis_high_precision_geometry(ecc, angle, expected, direction):
+    got = _run("keplerian_orbit", semimajor_axis_au=1e8, eccentricity=ecc,
+               inclination_deg=0, ascending_node_deg=0, argument_periapsis_deg=0,
+               mean_anomaly_epoch_deg=direction * angle, epoch_jd=2451545, target_jd=2451545)
+    anomaly, true, x, y, radius, vx, vy, speed = expected
+    for key, value in (("mean_anomaly_deg", angle), ("eccentric_anomaly_deg", anomaly), ("true_anomaly_deg", true)):
+        assert 0 <= got[key] < 360
+        # Negative phases wrap near 360, where the output spacing is ~6e-14 deg.
+        assert math.remainder(got[key], 360) == pytest.approx(direction * value, rel=2e-12, abs=1e-13)
+    for key, value in (("x_au", x), ("y_au", direction * y), ("radius_au", radius),
+                       ("vx_au_per_day", direction * vx), ("vy_au_per_day", vy), ("speed_au_per_day", speed)):
+        assert got[key] == pytest.approx(value, rel=2e-12, abs=0)
+    assert got["z_au"] == got["vz_au_per_day"] == 0
+    assert math.hypot(got["x_au"], got["y_au"]) == pytest.approx(radius, rel=2e-12, abs=0)
+
+
+@pytest.mark.parametrize("angle", [0, 180])
+def test_kepler_near_parabolic_rotated_apsides(angle):
+    inputs = dict(semimajor_axis_au=1e8, eccentricity=math.nextafter(1.0, 0.0),
+                  mean_anomaly_epoch_deg=angle, epoch_jd=2451545, target_jd=2451545)
+    face = _run("keplerian_orbit", **inputs, inclination_deg=0, ascending_node_deg=0, argument_periapsis_deg=0)
+    tilt = _run("keplerian_orbit", **inputs, inclination_deg=101, ascending_node_deg=97, argument_periapsis_deg=72)
+    pos = [tilt[k] for k in ("x_au", "y_au", "z_au")]
+    vel = [tilt[k] for k in ("vx_au_per_day", "vy_au_per_day", "vz_au_per_day")]
+    radius, speed = face["radius_au"], face["speed_au_per_day"]
+    assert math.hypot(*pos) == pytest.approx(radius, rel=2e-14, abs=0)
+    assert math.hypot(*vel) == pytest.approx(speed, rel=2e-14, abs=0)
+    assert sum(p * v for p, v in zip(pos, vel)) == pytest.approx(0, abs=2e-14 * radius * speed)
+
+
+@pytest.mark.parametrize("direction", [1, -1])
+def test_kepler_tiny_elapsed_time_keeps_direction(direction):
+    epoch = 2451545.0
+    target = math.nextafter(epoch, math.inf if direction > 0 else -math.inf)
+    inputs = dict(semimajor_axis_au=1e8, eccentricity=math.nextafter(1.0, 0.0),
+                  inclination_deg=0, ascending_node_deg=0, argument_periapsis_deg=0, epoch_jd=epoch)
+    propagated = _run("keplerian_orbit", **inputs, mean_anomaly_epoch_deg=0, target_jd=target)
+    angle = math.degrees((target - epoch) * math.tau / propagated["orbital_period_days"])
+    at_epoch = _run("keplerian_orbit", **inputs, mean_anomaly_epoch_deg=angle, target_jd=epoch)
+    assert direction * propagated["y_au"] > 0
+    assert direction * propagated["vx_au_per_day"] < 0
+    for key in ("x_au", "y_au", "radius_au", "vx_au_per_day", "vy_au_per_day", "speed_au_per_day"):
+        assert propagated[key] == pytest.approx(at_epoch[key], rel=2e-12, abs=0)
+
+
 def test_iau_galactic_center_and_north_pole_at_j2000():
     # IAU/J2000 Galactic coordinate landmarks (ICRS alignment <0.001 deg).
     center = _run("coordinate_frames", source_frame="equatorial", target_frame="galactic",
