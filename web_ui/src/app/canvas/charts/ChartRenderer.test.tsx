@@ -192,7 +192,7 @@ describe("ChartRenderer", () => {
 
   it.each(["bar", "pie", "heatmap"])("supports keyboard-only zoom, pan and Home reset on %s", (chartType) => {
     const outerKeys = vi.fn();
-    const { container } = render(<div onKeyDown={outerKeys}>
+    const { container } = render(<div role="presentation" onKeyDown={outerKeys}>
       <ChartRenderer chartType={chartType} chartData={SAMPLE_DATA[chartType]} />
       <button type="button">Outside chart</button>
     </div>);
@@ -225,7 +225,7 @@ describe("ChartRenderer", () => {
 
   it("leaves modified and descendant keys alone", () => {
     const outerKeys = vi.fn();
-    const { container } = render(<div onKeyDown={outerKeys}>
+    const { container } = render(<div role="presentation" onKeyDown={outerKeys}>
       <ChartRenderer chartType="bar" chartData={SAMPLE_DATA.bar} />
     </div>);
     const svg = screen.getByRole("application");
