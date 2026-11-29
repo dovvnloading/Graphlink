@@ -197,37 +197,43 @@ def _latest_instruction(history: list[dict]) -> str:
 def _exact_heading_matches(instruction: str, sections: tuple[MarkdownSection, ...]) -> tuple[MarkdownSection, ...]:
     """Do not guess from generic keywords in untrusted Markdown.
 
-    Match complete heading titles with word boundaries. Overlapping short
-    titles (e.g. Summary inside Executive Summary) do not create extra
-    operations; duplicate identical headings are ambiguous and rejected.
+    Prefer longer titles for overlapping occurrences, not entire sections.
+    A separate mention can still select a shorter title. Reject ambiguous
+    titles only when an occurrence survives overlap resolution.
     """
-    appearances: list[tuple[MarkdownSection, tuple[int, int]]] = []
+    appearances: dict[tuple[int, int], list[MarkdownSection]] = {}
     for section in sections:
         if not section.level:
             continue
         name = section.heading.replace("*", "").replace(chr(96), "").strip()
         if not name or len(name) > 120:
             continue
-        match = re.search(r"(?<!\w)" + re.escape(name) + r"(?!\w)", instruction, re.IGNORECASE)
-        if match:
-            appearances.append((section, match.span()))
-    selected: list[MarkdownSection] = []
-    chosen_spans: list[tuple[int, int]] = []
-    for section, span in sorted(appearances, key=lambda x: (-(x[1][1] - x[1][0]), x[1][0])):
-        if any(span[0] < other[1] and other[0] < span[1] for other in chosen_spans):
-            # An exact duplicate cannot be disambiguated by the instruction
-            # even when both occurrences share the same character span.
-            if any(
-                section.heading.casefold() == previous.heading.casefold()
-                for previous in selected
-            ):
-                raise SectionEditError(
-                    "Multiple sections have the same heading. Give them unique headings before a targeted edit."
-                )
+        # Lookahead also finds self-overlapping occurrences of a title.
+        pattern = r"(?<!\w)(?=(" + re.escape(name) + r")(?!\w))"
+        for match in re.finditer(pattern, instruction, re.IGNORECASE):
+            # Keep occurrence collection bounded without changing the full
+            # rewrite route for instructions that name no heading.
+            if len(instruction) > MAX_USER_INSTRUCTION_CHARS:
+                raise SectionEditError("The targeted edit instruction is too long; shorten it.")
+            appearances.setdefault(match.span(1), []).append(section)
+    if not appearances:
+        return ()
+
+    selected_ids: set[str] = set()
+    occupied = bytearray(len(instruction))
+    for start, end in sorted(appearances, key=lambda span: (-(span[1] - span[0]), span[0])):
+        if any(occupied[start:end]):
             continue
-        selected.append(section)
-        chosen_spans.append(span)
-    return tuple(sorted(selected, key=lambda x: x.start))
+        matches = appearances[start, end]
+        # Distinct sections matching the same span are ambiguous, including
+        # case differences and the inline markup stripped above.
+        if len(matches) > 1:
+            raise SectionEditError(
+                "Multiple sections have the same heading. Give them unique headings before a targeted edit."
+            )
+        selected_ids.add(matches[0].section_id)
+        occupied[start:end] = b"\x01" * (end - start)
+    return tuple(section for section in sections if section.section_id in selected_ids)
 
 
 def select_edit_plan(document: str, history: list[dict]) -> SectionEditPlan | None:
@@ -248,8 +254,6 @@ def select_edit_plan(document: str, history: list[dict]) -> SectionEditPlan | No
         return None if len(document) <= MAX_FULL_REWRITE_CHARS else _raise_no_selection()
     if len(selected) > MAX_OPERATIONS:
         raise SectionEditError("Select no more than three sections in one targeted edit.")
-    if len(instruction) > MAX_USER_INSTRUCTION_CHARS:
-        raise SectionEditError("The targeted edit instruction is too long; shorten it.")
     for section in selected:
         if len(section.text) > MAX_SELECTED_SECTION_CHARS:
             raise SectionEditError(
