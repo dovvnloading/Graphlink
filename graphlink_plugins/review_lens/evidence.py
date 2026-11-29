@@ -11,7 +11,6 @@ actual source excerpts so reviewers can compare the claim to the diff.
 """
 from __future__ import annotations
 
-import ast
 import re
 from dataclasses import dataclass, field
 
@@ -40,23 +39,50 @@ class DiffEvidence:
         return isinstance(path, str) and path in self.lines
 
 
+_GIT_QUOTED_TOKEN = re.compile(rb'[^"\\\x00-\x1f\x7f]+|\\([0-3][0-7]{2}|[abfnrtv"\\])')
+_GIT_PATH_ESCAPES = dict(zip(b'abfnrtv"\\', b'\a\b\f\n\r\t\v"\\'))
+
+
+def _unquote_git_path(value: str) -> str | None:
+    """Decode Git's C-quoted UTF-8 bytes, not Python string literals."""
+    if len(value) < 2 or not value.endswith('"'):
+        return None
+    try:
+        raw = value[1:-1].encode("utf-8")
+        decoded = bytearray()
+        position = 0
+        while position < len(raw):
+            token = _GIT_QUOTED_TOKEN.match(raw, position)
+            if token is None:
+                return None  # Unknown escape, unescaped quote or control byte.
+            escape = token.group(1)
+            if escape is None:
+                decoded.extend(token.group())
+            elif len(escape) == 3:
+                decoded.append(int(escape, 8))
+            else:
+                decoded.append(_GIT_PATH_ESCAPES[escape[0]])
+            position = token.end()
+        return decoded.decode("utf-8")
+    except UnicodeError:
+        return None
+
+
 def _header_path(header: str, prefix: str) -> str | None:
     """Extract a literal Git diff filename, not a substring match.
 
     Git normally uses +++ b/foo; with core.quotePath it may emit a quoted
-    C-like string (including escaped spaces). Unknown encodings fail closed.
+    C-quoted byte string. Unknown encodings fail closed.
     """
-    value = header.strip()
+    # Git may append a tab separator to a filename containing spaces.
+    # Do not strip whitespace that is part of the filename itself.
+    value = header.removesuffix("\t")
     if value == "/dev/null":
         return None
     if value.startswith('"'):
-        try:
-            literal = ast.literal_eval(value)
-        except (SyntaxError, ValueError, TypeError, UnicodeError):
+        value = _unquote_git_path(value)
+        if value is None:
             return None
-        if not isinstance(literal, str):
-            return None
-        value = literal
     if not value.startswith(prefix):
         return None
     path = value[len(prefix):]
