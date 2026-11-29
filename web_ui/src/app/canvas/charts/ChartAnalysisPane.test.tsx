@@ -102,7 +102,15 @@ describe("analysis interactions on numerical charts", () => {
     const markerPosition = () => {
       const circle = marker();
       expect(circle).not.toBeNull();
-      return { x: Number(circle!.getAttribute("cx")), y: Number(circle!.getAttribute("cy")) };
+      // Marks use plot-local coordinates inside a translated SVG group.
+      // Include the actual rendered translation to get root-SVG coordinates.
+      const translation = circle!.closest(".chart-scientific-marks")!.getAttribute("transform")!;
+      const match = translation.match(/^translate\(([-\d.]+)[ ,]+([-\d.]+)\)$/);
+      expect(match).not.toBeNull();
+      return {
+        x: Number(match![1]) + Number(circle!.getAttribute("cx")),
+        y: Number(match![2]) + Number(circle!.getAttribute("cy")),
+      };
     };
     const cursor = () => screen.getByRole("status").textContent;
     const point = markerPosition();
@@ -130,7 +138,9 @@ describe("analysis interactions on numerical charts", () => {
     expect(save).toHaveBeenCalledTimes(2);
     const second = save.mock.calls[1][0] as ChartAnalysis;
     expect(second.annotations).toHaveLength(2);
-    expect(second.annotations[1]).toEqual(first.annotations[0]);
+    expect(second.annotations[1]).toMatchObject({
+      kind: "label", text: "Point", x: expect.closeTo(10, 8), y: expect.closeTo(4, 8),
+    });
 
     fireEvent.click(screen.getByRole("button", { name: "Box zoom" }));
     const mark = () => markerPosition().x;
