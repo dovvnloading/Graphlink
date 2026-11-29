@@ -261,3 +261,51 @@ def test_legacy_bare_receipts_keep_their_hashes_and_units():
     assert readable_result({"version": 1, "latest": saved}, "engineering")
     assert saved["provenance"]["inputHash"] == old["provenance"]["inputHash"]
     assert saved["provenance"]["resultHash"] == old["provenance"]["resultHash"]
+
+@pytest.mark.parametrize("grouped,equivalent", [
+    ("(kg/m^3)*(m/s)", "kg/(m^2*s)"),
+    ("(m/s)*(m/s)", "m^2/s^2"),
+    ("(m/s)*(kg*m)", "kg*m^2/s"),
+    ("(m/s)/(kg/s)", "m/kg"),
+    ("((m/s)*(kg/m))/((rad/s)*(cm/s))", "kg*s/(rad*cm)"),
+    ("(m/(s*kg))*(cm/(s*kg))", "m*cm/(s^2*kg^2)"),
+    ("(g/cm^3)*(m/s)", "g*m/(cm^3*s)"),
+    ("(m/s) (kg*m)", "kg*m^2/s"),
+    ("(rad/s)*(mrad/s)", "rad*mrad/s^2"),
+    ("(K/s)*(s/1)", "delta_K"),
+    ("m/(s/kg)*(rad/s)", "kg*m*rad/s^2"),
+])
+def test_grouped_unit_expressions_have_independent_division_scopes(grouped, equivalent):
+    actual = parse_unit(grouped)
+    assert actual == parse_unit(equivalent)  # Dimensions, scale, offset, kind and angle power.
+    assert isinstance(actual.scale, Fraction)
+
+
+@pytest.mark.parametrize("bad", [
+    "m/s/kg", "m/s*kg", "(m/s/kg)", "(m/s*kg)*(m/s)",
+    "m/s*(kg/m)", "m/(s/kg)/(rad/s)", "(m/s)/(kg/s)/m",
+])
+def test_grouped_units_still_reject_ambiguity_in_each_scope(bad):
+    with pytest.raises(ValueError, match="Ambiguous unit expression"):
+        parse_unit(bad)
+
+
+@pytest.mark.parametrize("bad", [
+    "m/s)", "((m/s)*(kg/m)", "(m/s))*kg", "()*(m/s)", "m/(s)*",
+    "(" * 13 + "m" + ")" * 13,
+])
+def test_grouped_units_still_reject_malformed_or_too_deep_expressions(bad):
+    with pytest.raises(ValueError, match="Invalid|Unbalanced|Ambiguous"):
+        parse_unit(bad)
+
+
+@pytest.mark.parametrize("source,target,value,expected", [
+    ("(kg/m^3)*(m/s)", "kg/(m^2*s)", 3, 3),
+    ("kg/(m^2*s)", "(kg/m^3)*(m/s)", 3, 3),
+    ("(g/cm^3)*(m/s)", "kg/(m^2*s)", 2, 2000),
+    ("kg/(m^2*s)", "(g/cm^3)*(m/s)", 2000, 2),
+])
+def test_grouped_unit_conversions(source, target, value, expected):
+    assert convert_measurement(value, source, target) == expected
+    assert convert_decimal_measurement(str(value), source, target) == expected
+

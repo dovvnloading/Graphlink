@@ -206,17 +206,21 @@ def _tokens(symbol: str) -> list[str]:
         raise ValueError(f"Invalid unit expression '{symbol}'. Use symbols, *, /, parentheses and integer powers.")
     # NIST SP 811 §6.1.7: a repeated solidus or an ungrouped denominator
     # followed by multiplication is ambiguous, not an alternative notation.
-    depth, divisor_grouped = 0, {}
+    # Track the division state of each active expression, not just its depth.
+    # None means no solidus yet; a bool records whether its denominator is grouped.
+    divisor_grouped: list[bool | None] = [None]
     for index, token in enumerate(tokens):
         if token == "(":
-            depth += 1
+            divisor_grouped.append(None)
         elif token == ")":
-            depth -= 1
+            if len(divisor_grouped) == 1:
+                raise ValueError(f"Unbalanced parentheses in unit expression '{symbol}'.")
+            divisor_grouped.pop()
         elif token == "/":
-            if depth in divisor_grouped:
+            if divisor_grouped[-1] is not None:
                 raise ValueError(f"Ambiguous unit expression '{symbol}': group the denominator with parentheses.")
-            divisor_grouped[depth] = index + 1 < len(tokens) and tokens[index + 1] == "("
-        elif token == "*" and depth in divisor_grouped and not divisor_grouped[depth]:
+            divisor_grouped[-1] = index + 1 < len(tokens) and tokens[index + 1] == "("
+        elif token == "*" and divisor_grouped[-1] is False:
             raise ValueError(f"Ambiguous unit expression '{symbol}': group the denominator with parentheses.")
     return tokens
 
