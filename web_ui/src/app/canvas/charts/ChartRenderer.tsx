@@ -15,7 +15,7 @@
  * guarantees for a bad render server-side, never a hard crash.
  */
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, type KeyboardEvent } from "react";
 import { IconButton } from "../../ui/IconButton";
 import { ToggleButton } from "../../ui/ToggleButton";
 import { supportsChartAnalysis } from "./chartViewport";
@@ -61,7 +61,7 @@ function ChartRenderer({ chartType, chartData, onAnalysisChange, onCompositeDesi
   const fullRowCount = chartData.composite
     ? Object.values(chartData.composite.numbers)[0]?.length ?? 0 : 0;
   const canBranchSelection = selectedIndices.length >= 2 && selectedIndices.length < fullRowCount;
-  const { zoom, isZoomed, handlers, reset } = useZoomPane(interactive, () => setInteractive(true));
+  const { zoom, isZoomed, handlers, reset, zoomBy, panBy } = useZoomPane(interactive, () => setInteractive(true));
   const plotHeight = Math.max(1, size.height
     - (chartType === "composite" && compositeEditorOpen ? 215 : 32)
     - (chartType === "composite" ? 34 : 0));
@@ -72,6 +72,16 @@ function ChartRenderer({ chartType, chartData, onAnalysisChange, onCompositeDesi
     };
     const escape = (event: globalThis.KeyboardEvent) => {
       if (event.key !== "Escape") return;
+      // On the legacy SVG, Escape leaves chart interaction but retains the
+      // keyboard focus. Descendant editors/facet controls own their own keys.
+      if (!supportsChartAnalysis(chartType) && event.target instanceof Element &&
+          wrapperRef.current?.contains(event.target)) {
+        if (!event.target.matches("svg.chart-canvas-svg")) return;
+        setInteractive(false);
+        event.preventDefault();
+        event.stopPropagation();
+        return;
+      }
       setInteractive(false);
       if (wrapperRef.current?.contains(document.activeElement)) (document.activeElement as HTMLElement)?.blur();
       event.stopPropagation();
@@ -82,7 +92,7 @@ function ChartRenderer({ chartType, chartData, onAnalysisChange, onCompositeDesi
       document.removeEventListener("pointerdown", outside, true);
       document.removeEventListener("keydown", escape, true);
     };
-  }, [interactive, wrapperRef]);
+  }, [interactive, wrapperRef, chartType]);
   const [hover, setHover] = useState<TooltipContent | null>(null);
   const [heatmapPending, setHeatmapPending] = useState<{ source: ChartDataRow; value: ChartAnalysis } | null>(null);
   const [heatmapError, setHeatmapError] = useState("");
@@ -140,6 +150,26 @@ function ChartRenderer({ chartType, chartData, onAnalysisChange, onCompositeDesi
     );
   }
 
+  function onLegacyKeyDown(event: KeyboardEvent<SVGSVGElement>) {
+    // Do not steal text editing, IME, modified shortcuts, or a facet button's
+    // native selection keys. Only the focused chart SVG owns these keys.
+    if (event.target !== event.currentTarget || event.nativeEvent.isComposing || event.keyCode === 229 ||
+        event.altKey || event.ctrlKey || event.metaKey) return;
+    const key = event.key;
+    if (key === "Home" || key === "0") reset();
+    else if (key === "+" || key === "=" || key === "-" || key === "_") {
+      zoomBy(key === "+" || key === "=" ? 1.25 : 0.8, size.width / 2, plotHeight / 2);
+    } else if (!event.shiftKey && key === "ArrowLeft") panBy(size.width / 10, 0);
+    else if (!event.shiftKey && key === "ArrowRight") panBy(-size.width / 10, 0);
+    else if (!event.shiftKey && key === "ArrowUp") panBy(0, plotHeight / 10);
+    else if (!event.shiftKey && key === "ArrowDown") panBy(0, -plotHeight / 10);
+    else return;
+    event.preventDefault();
+    event.stopPropagation();
+    setInteractive(true);
+    setHover(null);
+  }
+
   const baseComposite = canonical.data;
   // An unsaved layer preview may bind different columns or facets than the
   // persisted design the server branches from, so brushing is suspended
@@ -158,7 +188,10 @@ function ChartRenderer({ chartType, chartData, onAnalysisChange, onCompositeDesi
 
   return (
     <div className="chart-canvas-wrapper" ref={wrapperRef} data-interactive={interactive}
-      onPointerDownCapture={() => setInteractive(true)} onFocusCapture={() => setInteractive(true)}>
+      onPointerDownCapture={() => setInteractive(true)} onFocusCapture={() => setInteractive(true)}
+      onBlurCapture={event => {
+        if (!event.currentTarget.contains(event.relatedTarget)) setInteractive(false);
+      }}>
       <div className="chart-legacy-toolbar nodrag">
         <IconButton icon="fit-view" label="Reset zoom" shortcut="Home" size="sm" disabled={!isZoomed} onClick={reset} />
         {chartType === "composite" && <Button size="sm" variant="ghost" onClick={() => {
@@ -226,7 +259,8 @@ function ChartRenderer({ chartType, chartData, onAnalysisChange, onCompositeDesi
       {size.width > 0 && size.height > 0 && (
         <svg
           className={`chart-canvas-svg nodrag nopan${interactive ? " nowheel" : ""}`}
-          tabIndex={0} role="application" aria-label={`Interactive ${chartType} chart`}
+          tabIndex={0} role="application"
+          aria-label={`Interactive ${chartType} chart. Plus and minus zoom; arrow keys pan when zoomed; Home or zero resets; Escape leaves chart interaction.`}
           width={size.width}
           height={plotHeight}
           onPointerDown={handlers.onPointerDown}
@@ -234,6 +268,7 @@ function ChartRenderer({ chartType, chartData, onAnalysisChange, onCompositeDesi
           onPointerUp={handlers.onPointerUp}
           onPointerCancel={handlers.onPointerCancel}
           onWheel={handlers.onWheel}
+          onKeyDown={onLegacyKeyDown}
           style={{ cursor: zoom.scale > 1 ? "grab" : "default" }}
         >
           <g transform={`translate(${zoom.x} ${zoom.y}) scale(${zoom.scale})`}>

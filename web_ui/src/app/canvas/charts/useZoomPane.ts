@@ -44,6 +44,8 @@ export interface ZoomPane {
   isZoomed: boolean;
   handlers: ZoomPaneHandlers;
   reset: () => void;
+  zoomBy: (factor: number, x: number, y: number) => void;
+  panBy: (x: number, y: number) => void;
 }
 
 export function useZoomPane(interactive = true, activate: () => void = () => {}): ZoomPane {
@@ -97,12 +99,34 @@ export function useZoomPane(interactive = true, activate: () => void = () => {})
     if (dragRef.current?.pointerId === event.pointerId) dragRef.current = null;
   };
 
-  const reset = () => setZoom(IDENTITY);
+  const reset = () => {
+    dragRef.current = null;
+    setZoom(IDENTITY);
+  };
+
+  // Keyboard coordinates are in SVG-local units (not screen pixels).
+  const zoomBy = (factor: number, x: number, y: number) => {
+    dragRef.current = null;
+    setZoom(prev => {
+      const scale = Math.min(MAX_SCALE, Math.max(MIN_SCALE, prev.scale * factor));
+      if (scale === MIN_SCALE) return IDENTITY;
+      if (scale === prev.scale) return prev;
+      return { scale, x: x - (x - prev.x) * scale / prev.scale,
+        y: y - (y - prev.y) * scale / prev.scale };
+    });
+  };
+
+  const panBy = (x: number, y: number) => {
+    dragRef.current = null;
+    setZoom(prev => prev.scale > MIN_SCALE ? { ...prev, x: prev.x + x, y: prev.y + y } : prev);
+  };
 
   return {
     zoom,
     isZoomed: zoom.scale !== IDENTITY.scale || zoom.x !== IDENTITY.x || zoom.y !== IDENTITY.y,
     handlers: { onWheel, onPointerDown, onPointerMove, onPointerUp: endDrag, onPointerCancel: endDrag },
     reset,
+    zoomBy,
+    panBy,
   };
 }

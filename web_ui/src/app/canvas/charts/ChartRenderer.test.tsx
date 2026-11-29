@@ -190,6 +190,53 @@ describe("ChartRenderer", () => {
     expect(screen.queryByRole("tooltip")).toBeNull();
   });
 
+  it.each(["bar", "pie", "heatmap"])("supports keyboard-only zoom, pan and Home reset on %s", (chartType) => {
+    const outerKeys = vi.fn();
+    const { container } = render(<div onKeyDown={outerKeys}>
+      <ChartRenderer chartType={chartType} chartData={SAMPLE_DATA[chartType]} />
+      <button type="button">Outside chart</button>
+    </div>);
+    const svg = screen.getByRole("application", { name: new RegExp("Interactive " + chartType + " chart") });
+    const group = svg.querySelector("g")!;
+    const initial = "translate(0 0) scale(1)";
+    svg.focus();
+    expect(svg).toHaveFocus();
+    expect(group).toHaveAttribute("transform", initial);
+    fireEvent.keyDown(svg, { key: "+" });
+    expect(group).toHaveAttribute("transform", expect.stringContaining("scale(1.25)"));
+    const zoomed = group.getAttribute("transform");
+    fireEvent.keyDown(svg, { key: "ArrowRight" });
+    expect(group.getAttribute("transform")).not.toBe(zoomed);
+    expect(outerKeys).not.toHaveBeenCalled();
+    fireEvent.keyDown(svg, { key: "Home" });
+    expect(group).toHaveAttribute("transform", initial);
+    fireEvent.keyDown(svg, { key: "=" });
+    fireEvent.keyDown(svg, { key: "0" });
+    expect(group).toHaveAttribute("transform", initial);
+    fireEvent.keyDown(svg, { key: "Escape" });
+    expect(svg).toHaveFocus();
+    expect(container.querySelector(".chart-canvas-wrapper")).toHaveAttribute("data-interactive", "false");
+    const outside = screen.getByRole("button", { name: "Outside chart" });
+    outside.focus();
+    fireEvent.keyDown(outside, { key: "Home" });
+    expect(outerKeys).toHaveBeenCalledTimes(1);
+    expect(group).toHaveAttribute("transform", initial);
+  });
+
+  it("leaves modified and descendant keys alone", () => {
+    const outerKeys = vi.fn();
+    const { container } = render(<div onKeyDown={outerKeys}>
+      <ChartRenderer chartType="bar" chartData={SAMPLE_DATA.bar} />
+    </div>);
+    const svg = screen.getByRole("application");
+    const group = svg.querySelector("g")!;
+    fireEvent.keyDown(svg, { key: "+", ctrlKey: true });
+    fireEvent.keyDown(svg, { key: "Enter" });
+    fireEvent.keyDown(container.querySelector(".chart-canvas-svg rect")!, { key: "Home" });
+    expect(group).toHaveAttribute("transform", "translate(0 0) scale(1)");
+    expect(outerKeys).toHaveBeenCalledTimes(3);
+  });
+
   it("zooms in on wheel-up and shows a reset control, which restores the original transform", () => {
     const { container } = render(<ChartRenderer chartType="bar" chartData={SAMPLE_DATA.bar} />);
     const svg = container.querySelector(".chart-canvas-svg")!;

@@ -25,6 +25,7 @@
 }
 .chart-canvas-wrapper[data-interactive="true"] { outline-color: var(--gl-focus-ring); }
 .chart-canvas-svg { display: block; width: 100%; height: 100%; flex: 1; min-height: 0; touch-action: none; }
+.chart-canvas-svg:focus-visible { outline: 2px solid var(--gl-focus-ring); outline-offset: -2px; }
 .chart-legacy-toolbar { min-height: 32px; padding: var(--gl-space-1); }
 .chart-analysis-controls {
   display: flex; flex-direction: column; align-items: stretch; gap: var(--gl-space-1);
