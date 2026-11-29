@@ -12,6 +12,7 @@ from graphlink_artifact_agent import ArtifactAgent
 from graphlink_plugins.artifact.section_edits import (
     MAX_OPERATIONS,
     MAX_REPLACEMENT_CHARS,
+    MAX_USER_INSTRUCTION_CHARS,
     SECTION_PATCH_SCHEMA,
     SECTION_PATCH_SYSTEM_PROMPT,
     SectionEditError,
@@ -80,6 +81,73 @@ def test_overlapping_heading_names_prefer_the_longer_exact_match():
     plan = select_edit_plan(source, [{"role": "user", "content": "Refine Executive Summary"}])
     assert plan is not None
     assert [s.heading for s in plan.selected] == ["Executive Summary"]
+
+
+
+@pytest.mark.parametrize("instruction", [
+    "Revise Executive Summary and Summary",
+    "Revise Summary and Executive Summary",
+    "Revise Executive Summary and Summary and Executive Summary and Summary",
+    "Revise executive summary and SUMMARY",
+])
+def test_independent_overlapping_heading_mentions_select_both_in_document_order(instruction):
+    source = "# Executive Summary\n" + "x" * 6000 + "\n\n# Summary\nOld summary.\n"
+    plan = select_edit_plan(source, [{"role": "user", "content": instruction}])
+    assert plan is not None
+    assert plan.selected == split_sections(source)
+
+
+def test_repeated_longer_heading_does_not_select_contained_title_or_consume_slots():
+    source = "# Executive Summary\n" + "x" * 6000 + "\n# Summary\nOld summary.\n"
+    plan = select_edit_plan(source, [{"role": "user", "content": "Executive Summary; " * 5}])
+    assert plan is not None
+    assert plan.selected == split_sections(source)[:1]
+
+
+@pytest.mark.parametrize("duplicate", ["Summary", "SUMMARY", "**Summary**", chr(96) + "Summary" + chr(96)])
+def test_normalized_duplicate_headings_refuse_only_independent_mentions(duplicate):
+    source = "# Executive Summary\n" + "x" * 6000 + "\n# Summary\nFirst.\n# " + duplicate + "\nSecond.\n"
+    plan = select_edit_plan(source, [{"role": "user", "content": "Revise Executive Summary"}])
+    assert plan is not None
+    assert plan.selected == split_sections(source)[:1]
+    for instruction in ("Revise Summary", "Revise Executive Summary and Summary", "Revise Summary twice: Summary"):
+        with pytest.raises(SectionEditError, match="same heading"):
+            select_edit_plan(source, [{"role": "user", "content": instruction}])
+
+
+def test_self_overlapping_title_can_have_a_separate_occurrence():
+    source = "# Executive Risk\n" + "x" * 6000 + "\n# Risk Risk\nOld risks.\n"
+    plan = select_edit_plan(source, [{"role": "user", "content": "Revise Executive Risk Risk Risk"}])
+    assert plan is not None
+    assert plan.selected == split_sections(source)
+
+
+def test_operation_limit_counts_unique_sections_not_mentions():
+    source = (
+        "# Executive Summary\n" + "x" * 6000 + "\n"
+        "# Summary\nOld summary.\n# Risk Summary\nOld risks.\n# Timeline\nKeep timeline.\n"
+    )
+    instruction = "Revise Risk Summary, Executive Summary, Summary, and Summary"
+    plan = select_edit_plan(source, [{"role": "user", "content": instruction}])
+    assert plan is not None
+    assert plan.selected == split_sections(source)[:3]
+    with pytest.raises(SectionEditError, match="no more than three"):
+        select_edit_plan(source, [{"role": "user", "content": instruction + " and Timeline"}])
+
+
+def test_heading_occurrence_collection_respects_instruction_limit():
+    source = "# Summary\n" + "x" * 6000
+    instruction = "x" * MAX_USER_INSTRUCTION_CHARS
+    # Unmatched instructions still use the existing full rewrite route.
+    assert select_edit_plan(source, [{"role": "user", "content": instruction + "x"}]) is None
+    with pytest.raises(SectionEditError, match="instruction is too long"):
+        select_edit_plan(source, [{"role": "user", "content": instruction + " Summary"}])
+    # Many occurrences at the exact limit select only one section.
+    repeated = "Summary " * ((MAX_USER_INSTRUCTION_CHARS + 1) // len("Summary "))
+    repeated = repeated.strip().ljust(MAX_USER_INSTRUCTION_CHARS, ".")
+    plan = select_edit_plan(source, [{"role": "user", "content": repeated}])
+    assert plan is not None
+    assert plan.selected == split_sections(source)
 
 
 def test_replacing_one_section_preserves_other_sections_byte_for_byte():
@@ -247,6 +315,55 @@ def test_artifact_agent_uses_structured_json_route_for_local_edit(monkeypatch):
     assert "# Background\n" + "x" * 9000 in updated
     assert "# Timeline\n" + "t" * 9000 in updated
     assert "Revised the risk analysis." in summary
+
+
+
+@pytest.mark.parametrize("instruction", [
+    "Revise Executive Summary and Summary",
+    "Revise Summary and Executive Summary",
+])
+def test_artifact_agent_edits_both_overlapping_titles_without_touching_other_sections(monkeypatch, instruction):
+    background = "# Background\n" + "x" * 9000 + "\n\n"
+    executive = "# Executive Summary\nOld executive summary.\n\n"
+    summary = "# Summary\nOld summary.\n\n"
+    timeline = "# Timeline\n" + "t" * 9000 + "\n"
+    source = background + executive + summary + timeline
+    replacements = {
+        "Executive Summary": "# Executive Summary\nNew executive summary.\n\n",
+        "Summary": "# Summary\nNew summary.\n\n",
+    }
+    calls = []
+
+    def fake_structured(*, task, messages, schema, schema_name):
+        calls.append(schema_name)
+        assert schema == SECTION_PATCH_SCHEMA
+        assert schema_name == "artifact_section_patch_v1"
+        assert messages[0]["content"] == SECTION_PATCH_SYSTEM_PROMPT
+        info = json.loads(messages[1]["content"])
+        assert info["instruction"] == instruction
+        assert info["base_sha256"] == sha256_text(source)
+        selected = info["selected_sections"]
+        assert [section["heading"] for section in selected] == ["Executive Summary", "Summary"]
+        assert [section["markdown"] for section in selected] == [executive, summary]
+        assert "x" * 100 not in messages[1]["content"]
+        assert "t" * 100 not in messages[1]["content"]
+        return {
+            "version": 1, "base_sha256": info["base_sha256"],
+            "operations": [{
+                "kind": "replace-section",
+                "section_id": section["section_id"],
+                "expected_sha256": section["expected_sha256"],
+                "replacement_markdown": replacements[section["heading"]],
+            } for section in selected],
+            "summary": "Revised both summaries.",
+        }
+
+    monkeypatch.setattr(structured, "respond_json", fake_structured)
+    monkeypatch.setattr(api_provider, "chat", lambda **kwargs: pytest.fail("Full rewrite used"))
+    updated, message = ArtifactAgent().get_response(source, [{"role": "user", "content": instruction}])
+    assert updated == background + replacements["Executive Summary"] + replacements["Summary"] + timeline
+    assert message == "Targeted edit (Executive Summary, Summary): Revised both summaries."
+    assert calls == ["artifact_section_patch_v1"]
 
 
 def test_short_artifact_retains_existing_full_rewrite_path(monkeypatch):
