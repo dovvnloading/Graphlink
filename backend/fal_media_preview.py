@@ -20,7 +20,7 @@ from backend.assets import _get_canvas_document
 from backend.domain.node_access import optional_node
 from backend.domain.node_states import FalMediaState
 from backend.events import EventBus
-from backend.fal_media_domain import read_media
+from backend.fal_media_domain import MAX_RESULTS, read_media
 
 MAX_PREVIEW_BYTES = 20 * 1024 * 1024
 MEDIA_CONTENT_TYPES = {
@@ -85,44 +85,87 @@ def _image_bytes(url: str) -> tuple[bytes, str]:
         return bytes(collected), media_type
 
 
+def _job_identity(entry: dict) -> tuple[str, str]:
+    request_id = entry.get("requestId")
+    created_at = entry.get("createdAt")
+    return (
+        request_id if isinstance(request_id, str) else "",
+        created_at if isinstance(created_at, str) else "",
+    )
+
+
+def _output_at(entry: object, output_index: int) -> object:
+    if not isinstance(entry, dict) or not isinstance(entry.get("outputs"), list):
+        return None
+    outputs = entry["outputs"]
+    if output_index not in range(min(len(outputs), MAX_RESULTS)):
+        return None
+    return outputs[output_index]
+
+
+def _unavailable(message: str = "media not found", *, status: int = 404) -> Response:
+    # A missing result may be restored later. Never cache a failed lookup.
+    return JSONResponse({"error": message}, status_code=status,
+                        headers={"Cache-Control": "no-store"})
+
+
+async def _preview_response(output: object, *, cache_control: str) -> Response:
+    if not isinstance(output, dict) or output.get("kind") != "image":
+        return _unavailable()
+    url = output.get("url")
+    if not isinstance(url, str) or not safe_media_host(url):
+        return _unavailable("media cannot be previewed safely")
+    try:
+        content, mime = await asyncio.to_thread(_image_bytes, url)
+    except ValueError as exc:
+        return _unavailable(str(exc), status=502)
+    return Response(
+        content=content,
+        media_type=mime,
+        headers={
+            "X-Content-Type-Options": "nosniff",
+            "Content-Disposition": 'inline; filename="fal-preview"',
+            "Cache-Control": cache_control,
+            "Referrer-Policy": "no-referrer",
+        },
+    )
+
+
 def register_fal_media_preview(app: FastAPI, event_bus: EventBus) -> None:
+    def gallery(node_id: str, session: str) -> list:
+        document = _get_canvas_document(event_bus, session)
+        if document is None:
+            return []
+        node = optional_node(document.nodes, node_id, "fal_media", FalMediaState)
+        return read_media(node)["history"] if node is not None else []
+
+    @app.get("/api/fal-media/preview/{node_id}/job/{output_index}")
+    async def preview_fal_job(
+        node_id: str, output_index: int, request_id: str = "",
+        created_at: str = "", session: str = "default",
+    ) -> Response:
+        # The completed job's request ID and completion timestamp form its
+        # version. A repeated completion gets a new timestamp; a legacy job
+        # with no request ID can still be addressed by its saved timestamp.
+        # Never fall back to the current position, including on eviction.
+        identity = (request_id, created_at)
+        if not any(identity):
+            return _unavailable()
+        matches = [entry for entry in gallery(node_id, session)
+                   if isinstance(entry, dict) and _job_identity(entry) == identity]
+        if len(matches) != 1:
+            return _unavailable()
+        return await _preview_response(_output_at(matches[0], output_index),
+                                       cache_control="private, max-age=300")
+
     @app.get("/api/fal-media/preview/{node_id}/{history_index}/{output_index}")
     async def preview_fal_media(
         node_id: str, history_index: int, output_index: int, session: str = "default",
     ) -> Response:
-        document = _get_canvas_document(event_bus, session)
-        if document is None:
-            return JSONResponse({"error": "media not found"}, status_code=404)
-        node = optional_node(document.nodes, node_id, "fal_media", FalMediaState)
-        if node is None:
-            return JSONResponse({"error": "media not found"}, status_code=404)
-        media = read_media(node)
-        history = media.get("history", [])
-        if not isinstance(history, list) or history_index not in range(min(len(history), 12)):
-            return JSONResponse({"error": "media not found"}, status_code=404)
-        entry = history[history_index]
-        if not isinstance(entry, dict) or not isinstance(entry.get("outputs"), list):
-            return JSONResponse({"error": "media not found"}, status_code=404)
-        outputs = entry["outputs"]
-        if output_index not in range(min(len(outputs), 12)):
-            return JSONResponse({"error": "media not found"}, status_code=404)
-        output = outputs[output_index]
-        if not isinstance(output, dict) or output.get("kind") != "image":
-            return JSONResponse({"error": "media not found"}, status_code=404)
-        url = output.get("url")
-        if not isinstance(url, str) or not safe_media_host(url):
-            return JSONResponse({"error": "media cannot be previewed safely"}, status_code=404)
-        try:
-            content, mime = await asyncio.to_thread(_image_bytes, url)
-        except ValueError as exc:
-            return JSONResponse({"error": str(exc)}, status_code=502)
-        return Response(
-            content=content,
-            media_type=mime,
-            headers={
-                "X-Content-Type-Options": "nosniff",
-                "Content-Disposition": 'inline; filename="fal-preview"',
-                "Cache-Control": "private, max-age=300",
-                "Referrer-Policy": "no-referrer",
-            },
-        )
+        # Compatibility for older clients only. Positional URLs are mutable
+        # and must never be reused from a fresh HTTP cache entry.
+        history = gallery(node_id, session)
+        if history_index not in range(len(history)):
+            return _unavailable()
+        return await _preview_response(_output_at(history[history_index], output_index),
+                                       cache_control="no-store")

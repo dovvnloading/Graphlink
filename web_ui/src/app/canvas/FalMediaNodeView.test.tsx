@@ -254,7 +254,7 @@ describe("Fal Media Studio node", () => {
       }] },
     });
     const image = container.querySelector(".fal-studio-asset img");
-    expect(image).toHaveAttribute("src", "/api/fal-media/preview/n7/0/0");
+    expect(image).toHaveAttribute("src", "/api/fal-media/preview/n7/job/0?request_id=job-1&created_at=2026-11-13T00%3A00%3A00Z");
     expect(container.querySelector("video")).toHaveAttribute("src", outputs[1].url);
     expect(container.querySelector("audio")).toHaveAttribute("src", outputs[2].url);
     expect(screen.getAllByRole("link", { name: /Open generated/ })).toHaveLength(3);
@@ -264,6 +264,46 @@ describe("Fal Media Studio node", () => {
     expect(image).toHaveAttribute("alt", "Singing planet");
     expect(container.querySelector("video")).toHaveAttribute("aria-label", "Singing planet");
     expect(container.querySelector("audio")).toHaveAttribute("aria-label", "Singing planet");
+  });
+
+  it("keeps prior image URLs stable when newer completions shift the gallery", async () => {
+    const job = (name: string, requestId: string, createdAt: string) => ({
+      modelId: "fal-ai/example", modelName: "Example", mode: "image", prompt: name,
+      requestId, createdAt, outputs: [{url: "https://v3.fal.media/" + name + ".png", kind: "image"}],
+    });
+    const a = job("red", "same-request", "2026-11-13T00:00:00Z");
+    const b = job("blue", "same-request", "2026-11-13T00:01:00Z");
+    const c = job("green", "", "2026-11-13T00:02:00Z");
+    const { props, rerender, user } = setup({mediaOverride: {history: [a]}});
+    const redSrc = screen.getByRole("img", {name: "red"}).getAttribute("src");
+    const update = (history: typeof a[]) => rerender(
+      <OverlayProvider>
+        <ConfirmDialog />
+        <ReactFlowProvider><FalMediaNodeView {...props} data={{
+          ...props.data, mediaJson: JSON.stringify({...media, history}),
+        }} /></ReactFlowProvider>
+      </OverlayProvider>,
+    );
+    update([b, a]);
+    const blue = screen.getByRole("img", {name: "blue"});
+    expect(blue.getAttribute("src")).not.toBe(redSrc);
+    expect(screen.getByRole("img", {name: "red"})).toHaveAttribute("src", redSrc);
+    const blueSrc = blue.getAttribute("src");
+    update([c, b, a]);
+    await user.click(screen.getByRole("button", {name: /Previous outputs/}));
+    expect(screen.getByRole("img", {name: "green"}).getAttribute("src")).not.toBe(blueSrc);
+    expect(screen.getByRole("img", {name: "blue"})).toHaveAttribute("src", blueSrc);
+    expect(screen.getByRole("img", {name: "red"})).toHaveAttribute("src", redSrc);
+  });
+
+  it("offers the source link instead of a positional image for an unidentified legacy job", () => {
+    setup({mediaOverride: {history: [{
+      mode: "image", modelId: "example/model",
+      outputs: [{kind: "image", url: "https://v3.fal.media/legacy.png"}],
+    }]}});
+    expect(screen.queryByRole("img", {name: "Generated image"})).not.toBeInTheDocument();
+    expect(screen.getByRole("link", {name: /Open generated image/i})).toHaveAttribute(
+      "href", "https://v3.fal.media/legacy.png");
   });
 
   it("omits an unavailable caption and uses generic accessible media labels", () => {

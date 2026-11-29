@@ -68,6 +68,7 @@ def main() -> None:
     import uvicorn
 
     from backend.app import create_app
+    from tests_e2e.fal_media_fixtures import install_fal_media_fixtures
 
     with tempfile.TemporaryDirectory(prefix="graphlink-e2e-", ignore_cleanup_errors=True) as directory:
         e2e_data_dir = Path(directory)
@@ -78,7 +79,8 @@ def main() -> None:
             auth_token=None,
             allow_unauthenticated_for_tests=True,
         )
-        uvicorn.run(app, host="127.0.0.1", port=E2E_PORT, log_level="warning")
+        with install_fal_media_fixtures(app):
+            uvicorn.run(app, host="127.0.0.1", port=E2E_PORT, log_level="warning")
 
 
 if __name__ == "__main__":
