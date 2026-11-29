@@ -42,6 +42,19 @@ if TYPE_CHECKING:
         state: _S  # type: ignore[assignment]
 
 
+def model_message_content(node: SceneNode):
+    """The selected message as replayed to the model, not its canvas view.
+
+    Multimodal parts are a complete message. Assistant replies may keep
+    their original fenced code separately from their visible prose; user
+    messages never use that assistant-only field. Missing/empty fields
+    fall back to the visible text, including stray non-chat ancestors.
+    """
+    is_user = getattr(node.state, "is_user", False)
+    model_content = None if is_user else getattr(node.state, "model_content", None)
+    return getattr(node.state, "content_parts", None) or model_content or node.content
+
+
 def _kind_names(kind: str | tuple[str, ...]) -> tuple[str, ...]:
     """One kind or several, as a tuple. `" or ".join` of a single-element
     tuple is that element, so the one-kind error message is unchanged."""

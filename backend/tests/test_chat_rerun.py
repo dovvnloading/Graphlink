@@ -973,3 +973,31 @@ def test_rerun_preserves_request_time_routing_reason_through_undo_and_redo():
         assert document.nodes[first.id].state.model_reason == "node override"
 
     asyncio.run(exercise())
+
+
+def test_code_only_context_change_invalidates_rerun_preview_and_live_input_guard():
+    document = SceneDocument()
+    user = document.add_chat_node(0, 0, "write f", True)
+    first = document.add_chat_node(0, 100, "Here is f:", False, parent_id=user.id)
+    first.state.model_content = "Here is f:\n```python\nreturn 1\n```"
+    followup = document.add_chat_node(0, 200, "What does f return?", True, parent_id=first.id)
+    reply = document.add_chat_node(0, 300, "1", False, parent_id=followup.id)
+    reply.state.provider = "test-provider"
+    reply.state.model = "test-model"
+    reply.state.reply_knowledge_enabled = False
+    reply.state.reply_history_fingerprint = fingerprint_for_reply(
+        document, followup.id, "test-provider", "test-model", False,
+    )
+    dispatcher = _Dispatcher()
+    with pytest.raises(SceneError, match="out-of-date"):
+        _preview_plan(document, dispatcher, None, reply.id, "this_path")
+
+    first.state.model_content = first.state.model_content.replace("return 1", "return 2")
+    before = _preview_plan(document, dispatcher, None, reply.id, "this_path")
+    assert [row["nodeId"] for row in before["replies"]] == [reply.id]
+    snapshots = intents_chat_rerun._capture_rerun_inputs(document, [reply.id])
+    assert intents_chat_rerun._rerun_path_unchanged(document, reply.id, snapshots)
+    first.state.model_content = first.state.model_content.replace("return 2", "return 3")
+    after = _preview_plan(document, dispatcher, None, reply.id, "this_path")
+    assert after["previewToken"] != before["previewToken"]
+    assert not intents_chat_rerun._rerun_path_unchanged(document, reply.id, snapshots)

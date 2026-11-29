@@ -220,13 +220,16 @@ from backend.token_counter import TokenCounterState
 # module level here that hazard is structurally gone, but the prefix is kept
 # because correctness should not depend on which failure mode happens to be
 # true today.
-def _build_reply_nodes(document, parent_node, placeholder_text, parsed_parts):
+def _build_reply_nodes(document, parent_node, placeholder_text, parsed_parts, model_content):
     """Creates the assistant's reply node plus every thinking/code child the
     parsed reply calls for, returning the reply node. Wrapped by ONE
     record_command at each call site, so a single undo reverses the whole
     reply rather than peeling off one child per Ctrl+Z."""
     ax, ay = document.place_child(parent_node.id, "chat")
     ai = document.add_chat_node(ax, ay, placeholder_text, False, parent_id=parent_node.id)
+    # Child creation captures upstream context; set the full selected answer
+    # before attaching generated cards so their baselines describe this reply.
+    ai.state.model_content = model_content
     # Thinking children hang off the reply's left flank, code children off
     # its right - the legacy left/right convention, but via place_child so
     # each lands clear of the reply's real footprint and of its own earlier
@@ -542,8 +545,10 @@ def _make_send_on_reply(
         # _build_reply_nodes). "agent" provenance, not "user" - stage 10.5
         # ("undo this build") is what consumes that distinction.
         def _commit():
-            ai = _build_reply_nodes(document, node, placeholder_text, parsed_parts)
-            ai.state.model_content = model_visible_reply(reply_text, placeholder_text)
+            ai = _build_reply_nodes(
+                document, node, placeholder_text, parsed_parts,
+                model_visible_reply(reply_text, placeholder_text),
+            )
             ai.state.artifacts = generated_artifacts(parsed_parts)
             # Always the real chat node's id, never a code/thinking child's -
             # add_code_node/add_thinking_node are documented (see their own

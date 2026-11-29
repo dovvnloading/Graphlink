@@ -22,7 +22,7 @@ When a card has multiple versions, its header shows **Previous version** (‹), 
 1. **Switch versions:** **Tab** to **Previous version** or **Next version**, then **Enter** / **Space**. The card immediately displays that saved alternative; the next/previous button is disabled at the end/start and both are disabled while that reply is generating. Selecting a version is undoable (**Ctrl/Cmd+Z** outside an editor).
 2. **Generate another assistant version:** on an **Assistant** card, **Tab** to **Node actions**, **Enter**, use **Up/Down Arrow** to **Regenerate Response**, then **Enter**. This re-generates that single reply; use **Re-run from here** below for multiple downstream replies.
 
-The active version supplies the text and other saved context seen by later chat replies. Switching to a version with different content can change downstream staleness indicators; merely having unselected alternatives does not.
+The active version supplies the text and other saved context seen by later chat replies. Switching to a version with different model-visible content can change downstream staleness indicators, including when only the generated fenced code differs and the bubble's prose stays the same. Merely having unselected alternatives or editing a separate Code card does not change the original answer replayed in chat history.
 
 ## Edit a sent message: in place or as a new branch
 
@@ -48,6 +48,8 @@ Badges report a **saved result whose inputs changed**; they do not execute anyth
 | **Upstream changed - re-run manually** | A derived, connected or side-effecting card | Its saved upstream context has changed, or the card is below an out-of-date reply. The outlined warning triangle and explicit text do not depend on colour. This is not an automatic execution request. |
 
 For chat replies, relevant changes can include an edited ancestor message, choosing another **selected** message version, changing ancestor model pins or knowledge preferences, changing model-visible attachments, or changing structural ancestry. Moving a card or renaming its title does **not** make the answer stale; reference/secondary connections do not create chat ancestry. The badges apply to the affected branch, not unrelated branches.
+
+Older v1 fingerprints did not capture the full assistant answer when code was extracted into a separate card. New v2 proofs include it. Existing v1 proofs are never rewritten using today's inputs: a selected code-bearing history that no longer matches its old digest is conservatively marked stale, while matching prose-only histories stay compatible. The old proof cannot establish what omitted code was originally present; regenerate explicitly to capture a new proof.
 
 Older saved replies or derived nodes with **no recorded fingerprint or baseline** are not retroactively marked stale; the absence of a badge does not certify that an old result is fresh. Re-selecting the input/version used for a reply can clear its badge. **Out of date** and **Upstream changed - re-run manually** are visible, text-labelled indicators with an outlined warning shape. A data-bound card can also show the **Run bound nodes** button: this opens Graph Runner's own separate preview and approval flow. It never starts execution itself.
 

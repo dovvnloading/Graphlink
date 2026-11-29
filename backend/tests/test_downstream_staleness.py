@@ -323,3 +323,114 @@ def test_selective_publish_preserves_full_walk_for_malformed_cycle():
     doc.connect_unchecked(reply.id, root.id)
     # Legacy saved cycles must not hang or acquire invented provenance.
     assert scene_staleness(doc) == _lineage(doc)[1] == {}
+
+
+def test_code_only_version_changes_invalidate_warm_lineage_and_restore_matching_history():
+    doc = SceneDocument()
+    question = doc.add_chat_node(0, 0, "write f", True)
+    answer = _answer(doc, question, text="Here is f:")
+    first = "Here is f:\n\n```python\ndef f():\n    return 1\n```"
+    second = first.replace("return 1", "return 2")
+    answer.state.model_content = first
+    doc.sync_chat_version(answer.id)
+    card = doc.add_code_node(100, 120, "def f():\n    return 1", "python", answer.id)
+    followup = doc.add_chat_node(0, 200, "What does f return?", True, parent_id=answer.id)
+    downstream = _answer(doc, followup, text="1")
+    proof = downstream.state.reply_history_fingerprint
+    assert proof.startswith("v2:")
+    assert _states(doc)[downstream.id] == "current"
+    assert _states(doc)[card.id] == "current"
+    doc.take_dirty_patch_ops()
+
+    # Same bubble text, different actual context. Reuse the warmed cache.
+    doc.update_chat_node_content(answer.id, "Here is f:")
+    answer.state.model_content = second
+    answer.state.provider = "Test"
+    answer.state.model = "model-a"
+    answer.state.reply_knowledge_enabled = False
+    answer.state.reply_history_fingerprint = fingerprint_for_reply(doc, question.id, "Test", "model-a", False)
+    doc.sync_chat_version(answer.id)
+    assert doc.chat_branch_history(followup.id)[1]["content"] == second
+    assert fingerprint_for_reply(doc, followup.id, "Test", "model-a", False) != proof
+    ops = doc.take_dirty_patch_ops()
+    assert any(
+        op["op"] == "upsertNode" and op["node"]["id"] == downstream.id
+        and op["node"].get("staleness") == "out_of_date" for op in ops
+    )
+    assert _states(doc)[card.id] == "upstream_changed"
+
+    doc.set_chat_version(answer.id, 0)
+    assert doc.chat_branch_history(followup.id)[1]["content"] == first
+    assert fingerprint_for_reply(doc, followup.id, "Test", "model-a", False) == proof
+    assert _states(doc)[downstream.id] == "current"
+    assert _states(doc)[card.id] == "current"
+    # Unselected versions, geometry, and edits to the sibling Code card
+    # are not inputs to the selected assistant message.
+    answer.state.versions[1].model_content = "unselected"
+    answer.x = 900
+    card.state.code = "edited code card"
+    assert _states(doc)[downstream.id] == "current"
+    doc.set_chat_version(answer.id, 1)
+    assert _states(doc)[downstream.id] == "out_of_date"
+
+
+def test_fingerprint_content_precedence_matches_history():
+    doc = SceneDocument()
+    user = doc.add_chat_node(0, 0, "Question", True)
+    assistant = doc.add_chat_node(0, 100, "Prose", False, parent_id=user.id)
+    assistant.state.model_content = "Prose and code"
+    assistant.state.content_parts = [{"type": "text", "text": "Actual parts"}]
+    downstream = _answer(doc, assistant)
+    assert doc.chat_branch_history(assistant.id)[-1]["content"] == assistant.state.content_parts
+    assert _states(doc)[downstream.id] == "current"
+    assistant.state.model_content = "ignored by parts"
+    user.state.model_content = "ignored on a user message"
+    assert doc.chat_branch_history(user.id)[0]["content"] == "Question"
+    assert _states(doc)[downstream.id] == "current"
+    assistant.state.content_parts[0]["text"] = "Edited parts"
+    assert _states(doc)[downstream.id] == "out_of_date"
+    assistant.state.content_parts[0]["text"] = "Actual parts"
+    assert _states(doc)[downstream.id] == "current"
+    assistant.state.content_parts = []
+    assert doc.chat_branch_history(assistant.id)[-1]["content"] == "ignored by parts"
+    assert _states(doc)[downstream.id] == "out_of_date"
+
+
+def test_legacy_prose_proofs_are_preserved_but_missing_code_is_not_restamped():
+    import hashlib
+    import json
+
+    from backend.domain.staleness import history_hashes
+    from backend.session_load import restore_chat_into_document
+    from backend.session_save import build_chat_data
+
+    doc = SceneDocument()
+    question = doc.add_chat_node(0, 0, "Question", True)
+    answer = doc.add_chat_node(0, 100, "Answer", False, parent_id=question.id)
+    downstream = _answer(doc, answer, text="Dependent")
+    # Reproduce v1's exact historical digest before adding the model-only
+    # answer, independent of the new proof version.
+    prior = history_hashes(doc)[answer.id]
+    route = json.dumps(("Test", "model-a", False), separators=(",", ":")).encode()
+    old_proof = "v1:" + hashlib.sha256(b"graphlink/reply/v1\0" + prior + route).hexdigest()
+    downstream.state.reply_history_fingerprint = old_proof
+    doc.sync_chat_version(downstream.id)
+    code = doc.add_code_node(100, 100, "print(1)", "python", answer.id)
+    old_baseline = "v1:" + prior.hex()
+    doc.nonchat_upstream_fingerprints[code.id] = old_baseline
+    assert _states(doc)[downstream.id] == "current"
+    assert _states(doc)[code.id] == "current"
+
+    answer.state.model_content = "Answer\n\n```python\nprint(1)\n```"
+    doc.sync_chat_version(answer.id)
+    assert _states(doc)[downstream.id] == "out_of_date"
+    assert _states(doc)[code.id] == "upstream_changed"
+    raw = build_chat_data(doc)
+    reopened = SceneDocument()
+    restore_chat_into_document(reopened, {"data": raw}, raw.get("notes_data", []), raw.get("pins_data", []))
+    restored = next(n for n in reopened.nodes.values() if n.kind == "chat" and n.content == "Dependent")
+    restored_code = next(n for n in reopened.nodes.values() if n.kind == "code")
+    assert restored.state.reply_history_fingerprint == old_proof
+    assert reopened.nonchat_upstream_fingerprints[restored_code.id] == old_baseline
+    assert _states(reopened)[restored.id] == "out_of_date"
+    assert _states(reopened)[restored_code.id] == "upstream_changed"
