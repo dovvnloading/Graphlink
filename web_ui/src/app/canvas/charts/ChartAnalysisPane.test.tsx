@@ -98,27 +98,42 @@ describe("analysis interactions on numerical charts", () => {
     const at = (x: number, y: number) => ({
       clientX: 40 + x * currentScale, clientY: 20 + y * currentScale,
     });
+    const marker = () => svg.querySelector('.chart-scientific-point[data-index="1"] circle');
+    const markerPosition = () => {
+      const circle = marker();
+      expect(circle).not.toBeNull();
+      return { x: Number(circle!.getAttribute("cx")), y: Number(circle!.getAttribute("cy")) };
+    };
     const cursor = () => screen.getByRole("status").textContent;
-    fireEvent.pointerMove(svg, { pointerId: 1, ...at(260, 150) });
+    const point = markerPosition();
+    fireEvent.pointerMove(svg, { pointerId: 1, ...at(point.x, point.y) });
     const expectedCursor = cursor();
-    expect(expectedCursor).toContain("X:");
+    expect(expectedCursor).toBe("X: 10 mg/L · Y: 4 mV");
     currentScale = scale;
-    fireEvent.pointerMove(svg, { pointerId: 1, ...at(260, 150) });
+    fireEvent.pointerMove(svg, { pointerId: 1, ...at(point.x, point.y) });
     expect(cursor()).toBe(expectedCursor);
 
     openTools();
     fireEvent.click(screen.getByRole("button", { name: "Text label" }));
-    fireEvent.change(screen.getByLabelText("Annotation text"), { target: { value: "Point" } });
+    // Pointer placement uses the separate controlled label field, not the
+    // text field in the precise-coordinate submit form.
+    fireEvent.change(screen.getByLabelText("Annotation label"), { target: { value: "Point" } });
+    const labelPoint = markerPosition(); // Opening tools changes the plot height.
     currentScale = 1;
-    fireEvent.pointerDown(svg, { button: 0, pointerId: 1, ...at(260, 100) });
+    fireEvent.pointerDown(svg, { button: 0, pointerId: 1, ...at(labelPoint.x, labelPoint.y) });
+    expect(save).toHaveBeenCalledTimes(1);
     const first = save.mock.calls[0][0] as ChartAnalysis;
+    expect(first.annotations[0]).toMatchObject({ kind: "label", text: "Point" });
+    expect(first.annotations[0]).toMatchObject({ x: expect.closeTo(10, 8), y: expect.closeTo(4, 8) });
     currentScale = scale;
-    fireEvent.pointerDown(svg, { button: 0, pointerId: 1, ...at(260, 100) });
+    fireEvent.pointerDown(svg, { button: 0, pointerId: 1, ...at(labelPoint.x, labelPoint.y) });
+    expect(save).toHaveBeenCalledTimes(2);
     const second = save.mock.calls[1][0] as ChartAnalysis;
+    expect(second.annotations).toHaveLength(2);
     expect(second.annotations[1]).toEqual(first.annotations[0]);
 
     fireEvent.click(screen.getByRole("button", { name: "Box zoom" }));
-    const mark = () => svg.querySelector(".chart-scientific-point circle")?.getAttribute("cx");
+    const mark = () => markerPosition().x;
     const zoom = () => {
       fireEvent.pointerDown(svg, { button: 0, pointerId: 1, ...at(100, 60) });
       fireEvent.pointerMove(svg, { pointerId: 1, ...at(450, 140) });
@@ -128,11 +143,12 @@ describe("analysis interactions on numerical charts", () => {
     const original = mark();
     zoom();
     const expectedMark = mark();
-    expect(expectedMark).not.toBe(original);
+    expect(expectedMark).not.toBeCloseTo(original, 8);
     fireEvent.click(screen.getByRole("button", { name: "Reset view" }));
+    expect(mark()).toBeCloseTo(original, 8);
     currentScale = scale;
     zoom();
-    expect(mark()).toBe(expectedMark);
+    expect(mark()).toBeCloseTo(expectedMark, 8);
   });
 
   it("ignores unavailable SVG geometry rather than committing incorrect annotations", () => {
@@ -141,9 +157,19 @@ describe("analysis interactions on numerical charts", () => {
     openTools();
     fireEvent.click(screen.getByRole("button", { name: "Text label" }));
     const svg = svgFor(container);
-    Object.defineProperty(svg, "getScreenCTM", { value: () => null });
+    fireEvent.change(screen.getByLabelText("Annotation label"), { target: { value: "Valid label" } });
+    let available = false;
+    Object.defineProperty(svg, "getScreenCTM", { value: () => available
+      ? { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 } : null });
     fireEvent.pointerDown(svg, { button: 0, pointerId: 1, clientX: 260, clientY: 100 });
     expect(save).not.toHaveBeenCalled();
+    // The same action must succeed when geometry becomes available.
+    available = true;
+    fireEvent.pointerDown(svg, { button: 0, pointerId: 1, clientX: 260, clientY: 100 });
+    expect(save).toHaveBeenCalledTimes(1);
+    expect(save).toHaveBeenCalledWith(expect.objectContaining({
+      annotations: [expect.objectContaining({ kind: "label", text: "Valid label" })],
+    }));
   });
 
   it("box zoom changes data-space marks (not SVG scale), pans, and resets with one click", () => {
