@@ -245,3 +245,180 @@ def test_jsonld_null_graph_uses_article_metadata():
     publisher, published_at = html_provenance(BeautifulSoup(html, 'html.parser'), 'https://fixture.example/story')
     assert publisher == 'Journal of Water'
     assert published_at == '2025-08-17'
+
+
+_CALIBRATION = (
+    "The calibration report states that the measured voltage offset was {} "
+    "volts at the reference station. The test was repeated independently."
+)
+_LONG_CONTEXT = (
+    " The technicians recorded the conditions at the reference station and reviewed "
+    "the instrument setup, the reference procedure, the environmental conditions, "
+    "the independent verification process, and the reporting methods. The laboratory "
+    "maintained detailed notes on the equipment, the calibration procedure, the "
+    "reference standards, the observation period, and the records used for the review."
+)
+
+
+def _calibration_text(value, long):
+    return _CALIBRATION.format(value) + (_LONG_CONTEXT if long else "")
+
+
+def _document(source_id, text):
+    return FetchedDocument(
+        source_id=source_id, title="Calibration report",
+        final_url=f"https://fixture.example/{source_id}", content_type="text/plain", text=text,
+    )
+
+
+@pytest.mark.parametrize("long", [False, True], ids=["short", "long"])
+@pytest.mark.parametrize(("left", "right"), [
+    ("+5", "9"),
+    ("+5", "-5"),
+    ("+5", "−5"),
+    ("5.1", "5.2"),
+    ("5.1", "51"),
+    ("5,1", "5.1"),
+    ("5e+2", "5e-2"),
+    ("<5", ">5"),
+    ("≤5", "<5"),
+    ("5", "not 5"),
+    ("5", "5 milli"),
+    ("5 mV or 5", "5 MV or 5"),
+    ("5 or 9", "9 or 5"),
+])
+def test_near_identical_conflicting_measurements_are_not_merged(long, left, right):
+    first = _document("s1", _calibration_text(left, long))
+    second = _document("s2", _calibration_text(right, long))
+    assert find_duplicate(second, [first]) is None
+    assert find_duplicate(first, [second]) is None
+
+
+@pytest.mark.parametrize("long", [False, True], ids=["short", "long"])
+@pytest.mark.parametrize("suffix", ["", "\nCopy prepared for archive.", "\nRepublished with permission."])
+def test_actual_copies_merge_in_both_orders(long, suffix):
+    text = _calibration_text("+5", long)
+    first = _document("s1", text)
+    second = _document("s2", text.replace(" ", "  \n") + suffix)
+    assert find_duplicate(second, [first]) == "s1"
+    assert find_duplicate(first, [second]) == "s2"
+
+
+def test_copy_notices_cannot_hide_other_content_changes():
+    text = _calibration_text("+5", True)
+    first = _document("s1", text)
+    for altered in (
+        _calibration_text("-5", True) + "\nCopy prepared for archive.",
+        text + " The offset was subsequently corrected.",
+        text + "\nCopy prepared for archive.\nThe offset was subsequently corrected.",
+        text + " Copy prepared for archive.",  # Not a standalone notice.
+    ):
+        second = _document("s2", altered)
+        assert find_duplicate(second, [first]) is None
+        assert find_duplicate(first, [second]) is None
+
+
+def test_same_final_url_still_merges_even_with_different_text():
+    from dataclasses import replace
+
+    first = _document("s1", _calibration_text("+5", False))
+    second = replace(first, source_id="s2", text=_calibration_text("-5", False))
+    assert find_duplicate(second, [first]) == "s1"
+
+
+def test_empty_copy_bodies_do_not_merge_across_urls():
+    assert find_duplicate(_document("s2", "  "), [_document("s1", "")]) is None
+    assert find_duplicate(
+        _document("s2", "Republished with permission."),
+        [_document("s1", "Copy prepared for archive.")],
+    ) is None
+
+
+def test_legacy_section_only_document_uses_same_copy_rules():
+    from dataclasses import replace
+
+    text = _calibration_text("+5", False)
+    first = replace(_document("s1", ""), sections=(text,))
+    second = _document("s2", text + "\nReprinted with permission.")
+    assert find_duplicate(second, [first]) == "s1"
+    assert find_duplicate(first, [second]) == "s2"
+
+
+@pytest.mark.parametrize("long", [False, True], ids=["short", "long"])
+@pytest.mark.parametrize("reverse", [False, True], ids=["positive-first", "negative-first"])
+def test_conflicting_measurements_survive_synthesis_and_retention(monkeypatch, long, reverse):
+    pages = {
+        "s1": _calibration_text("+5", long),
+        "s2": _calibration_text("-5", long),
+    }
+    pages["s3"] = pages["s1"] + "\nCopy prepared for archive."
+    ids = ["s2", "s1", "s3"] if reverse else ["s1", "s2", "s3"]
+
+    class FixtureSearch:
+        name = "fixture"
+
+        def search(self, query, *, limits, token):
+            return [
+                SearchResult(
+                    source_id=source_id, title="Calibration report",
+                    url=f"https://fixture.example/{source_id}",
+                    canonical_url=f"https://fixture.example/{source_id}",
+                )
+                for source_id in ids
+            ]
+
+    class FixtureFetcher:
+        def fetch(self, result, *, limits, token):
+            return FetchedPayload(
+                source_id=result.source_id, requested_url=result.url, final_url=result.url,
+                content_type="text/plain", body=pages[result.source_id].encode("utf-8"),
+            )
+
+    class FixtureModel:
+        def refine_query(self, query, history, *, limits, token):
+            return query
+
+        def assess_source(self, query, document, *, limits, token):
+            return SourceAssessment(True, "allow", "high", "high")
+
+        def summarize(self, query, history, evidence, *, limits, token):
+            assert {chunk.partition("]")[0] for chunk in evidence} == {"[s1", "[s2"}
+            assert any(chunk.startswith("[s1]") and "+5 volts" in chunk for chunk in evidence)
+            assert any(chunk.startswith("[s2]") and "-5 volts" in chunk for chunk in evidence)
+            return json.dumps({"claims": [{
+                "text": "The reported offset was +5 volts.",
+                "topic": "voltage offset",
+                "value": "+5",
+                "evidence": [{"source_id": "s1", "quote": _CALIBRATION.format("+5")}],
+                "conflicts": [{"source_id": "s2", "quote": _CALIBRATION.format("-5")}],
+            }]})
+
+    ingested = []
+
+    def record_ingest(text, **kwargs):
+        ingested.append((text, kwargs))
+
+    monkeypatch.setattr("backend.knowledge_ingest.ingest_text", record_ingest)
+    service = WebResearchService(
+        search_provider=FixtureSearch(), fetcher=FixtureFetcher(),
+        extractor=BeautifulSoupContentExtractor(), model=FixtureModel(),
+    )
+    result = service.run(WebResearchRequest(
+        request_id="r-calibration", node_id="n-calibration", chat_epoch=1,
+        original_query="voltage offset", retain_to_knowledge=True, knowledge_collection_id=42,
+    ))
+    sources = {source.source_id: source for source in result.sources}
+    assert sources["s1"].status == sources["s2"].status == "accepted"
+    assert sources["s3"].status == "duplicate" and sources["s3"].merged_into == "s1"
+    assert sources["s3"].citation_count == 0
+    assert len(result.claims) == 1 and result.claims[0].status == "conflicted"
+    assert {(citation.source_id, citation.role) for citation in result.citations} == {
+        ("s1", "support"), ("s2", "conflict"),
+    }
+    assert "Disputed" in result.answer_markdown
+    assert len(ingested) == 2
+    assert {kwargs["source_uri"]: text for text, kwargs in ingested} == {
+        f"https://fixture.example/{source_id}": pages[source_id]
+        for source_id in ("s1", "s2")
+    }
+    assert all(kwargs["collection_id"] == 42 for _, kwargs in ingested)

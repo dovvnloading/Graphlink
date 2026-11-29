@@ -14,10 +14,16 @@ requests are made for metadata or verification.
    available). Publisher falls back to the URL hostname and unknown publication
    dates remain empty rather than guessed.
 2. The source assessor decides acceptance/relevance/quality as before.
-   Accepted pages with the same final URL or identical/near-identical visible
-   text are merged. Duplicate records remain visible with status "duplicate"
-   and a "merged_into" source ID, but duplicates are not counted as independent
-   evidence, passed to synthesis, or retained twice.
+   Accepted pages with the same final URL or matching visible text are merged.
+   Text matching folds whitespace and may ignore explicit, standalone trailing
+   republication notices (archive copies, reprints or republications with
+   permission), but preserves case, punctuation and word order. Even small
+   substantive edits, such as a changed sign, unit or comparator, keep pages
+   distinct for conflict assessment. Unrecognized copy variants may remain
+   separate rather than risk losing contradictory evidence. Duplicate records
+   remain visible with status "duplicate" and a "merged_into" source ID, but
+   duplicates are not counted as independent evidence, passed to synthesis,
+   or retained twice.
 3. The summarizer proposes atomic claims and verbatim evidence quotations as a
    JSON object. It must use the full fetched source ID and identify competing
    values under the same topic, including opposing evidence as conflicts.

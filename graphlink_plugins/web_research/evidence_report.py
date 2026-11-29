@@ -7,7 +7,6 @@ only path from its untrusted response to user-visible factual statements.
 from __future__ import annotations
 
 from collections import defaultdict
-from difflib import SequenceMatcher
 import json
 import re
 from typing import Sequence
@@ -30,35 +29,39 @@ def quote_appears(quote: str, document: FetchedDocument) -> bool:
     return len(quote) >= 12 and quote in _normalized(document_text(document))
 
 
-def _shingles(text: str) -> set[tuple[str, ...]]:
-    words = re.findall(r"\w+", text.casefold())
-    return {tuple(words[i:i + 5]) for i in range(len(words) - 4)}
+# Only explicit, standalone republication notices may be ignored. Similarity
+# of surrounding prose is not evidence that two pages report the same facts.
+_COPY_NOTICES = frozenset({
+    "copy prepared for archive.",
+    "republished with permission.",
+    "reprinted with permission.",
+})
+
+
+def _copy_body(text: str) -> str:
+    lines = text.rstrip().splitlines()
+    while lines and _normalized(lines[-1]).casefold() in _COPY_NOTICES:
+        lines.pop()
+    return _normalized("\n".join(lines))
 
 
 def find_duplicate(document: FetchedDocument, previous: Sequence[FetchedDocument]) -> str | None:
-    """Merge matching final URLs, exact content, and very similar articles.
+    """Merge matching URLs and copies that differ only in whitespace/notices.
 
-    A stringent similarity threshold helps avoid merging different reporting
-    on the same event; duplicated pages never count as independent support.
+    Keep the ordered, case-sensitive text (including signs, punctuation and
+    units). Even a one-character edit can change a measurement or negate a
+    finding; fuzzy similarity would discard that evidence before synthesis.
     """
-    content = _normalized(document_text(document)).casefold()
-    shingles = _shingles(content) if len(content) >= 200 else set()
+    text = document_text(document)
+    content = _normalized(text)
+    body = _copy_body(text)
     for existing in previous:
-        original = _normalized(document_text(existing)).casefold()
-        if document.final_url == existing.final_url or (content and content == original):
+        if document.final_url == existing.final_url:
             return existing.source_id
-        if 100 <= min(len(content), len(original)) < 200:
-            if SequenceMatcher(None, content, original, autojunk=False).ratio() >= 0.91:
-                return existing.source_id
-            continue
-        if not shingles or len(original) < 200:
-            continue
-        # Fast length guard before comparing shingles; no quadratic LCS on
-        # potentially 18,000-character pages.
-        if min(len(content), len(original)) / max(len(content), len(original)) < 0.85:
-            continue
-        old = _shingles(original)
-        if len(shingles & old) / max(len(shingles | old), 1) >= 0.90:
+        original = document_text(existing)
+        if content and content == _normalized(original):
+            return existing.source_id
+        if body and body == _copy_body(original):
             return existing.source_id
     return None
 
