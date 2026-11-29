@@ -178,23 +178,31 @@ def test_knowledge_panel_drops_in_flight_results_after_workspace_switch(tmp_path
     monkeypatch.setattr(intents_knowledge, "DEFAULT_DB_PATH", db)
     intents_knowledge.register_knowledge_intents(bus, document)
 
-    entered, release = Event(), Event()
-
-    def held_search(*_args, **_kwargs):
-        entered.set()
-        if not release.wait(3):
-            raise RuntimeError("Knowledge search barrier timed out")
-        return [{"chunk_id": 1}]
-
-    monkeypatch.setattr(intents_knowledge, "configured_hybrid_search", held_search)
+    # Initialize the collection before the race; this test is about dropping
+    # a stale search result, not how long the first SQLite migration takes.
+    get_or_create_workspace_collection(db, 1)
+    hang_guard = 20  # Deadlock guard, not a latency assertion.
 
     async def switch_during_search():
+        loop = asyncio.get_running_loop()
+        entered = asyncio.Event()
+        release = Event()
+
+        def held_search(*_args, **_kwargs):
+            loop.call_soon_threadsafe(entered.set)
+            if not release.wait(hang_guard):
+                raise RuntimeError("Knowledge search barrier timed out")
+            return [{"chunk_id": 1}]
+
+        monkeypatch.setattr(intents_knowledge, "configured_hybrid_search", held_search)
         pending = asyncio.create_task(bus.dispatch_intent("knowledge", "search", ["query", 1]))
         try:
-            assert await asyncio.to_thread(entered.wait, 3)
+            # The worker signals the loop directly, rather than competing for
+            # a second thread-pool slot just to wait for its entry barrier.
+            await asyncio.wait_for(entered.wait(), timeout=hang_guard)
             document.current_workspace_id = 2
         finally:
             release.set()
-        return await pending
+        return await asyncio.wait_for(pending, timeout=hang_guard)
 
     assert asyncio.run(switch_during_search()) == {"results": []}
