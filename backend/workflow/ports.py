@@ -31,6 +31,24 @@ class PortCoercionError(ValueError):
     """A named destination port cannot accept the supplied value."""
 
 
+def json_values_equal(left, right) -> bool:
+    """Compare JSON values recursively without equating booleans and numbers.
+
+    Numbers compare by value, including integral floats and signed zero:
+    browser JSON round trips cannot preserve those spelling distinctions.
+    Object order is immaterial; array order is significant.
+    """
+    if type(left) in (int, float) and type(right) in (int, float):
+        return left == right
+    if type(left) is not type(right):
+        return False
+    if isinstance(left, dict):
+        return left.keys() == right.keys() and all(json_values_equal(left[k], right[k]) for k in left)
+    if isinstance(left, list):
+        return len(left) == len(right) and all(json_values_equal(a, b) for a, b in zip(left, right))
+    return left == right
+
+
 def _check_table(table: TableValue) -> None:
     if any(not isinstance(column, str) for column in table.columns):
         raise ValueError("table column names must be strings")

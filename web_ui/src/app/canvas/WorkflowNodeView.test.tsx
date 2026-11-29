@@ -9,18 +9,18 @@ import { SceneStore } from "./sceneStore";
 import { WorkflowNodeView, type WorkflowFlowNode } from "./WorkflowNodeView";
 import type { WsTransport } from "../../lib/ws/transport";
 
-function state(topic: string) {
+function state(topic: unknown, kind = "text") {
   return JSON.stringify({
     document: {
       format: "graphlink-workflow", parameters: [],
       spec: { workflow_id: "wf", revision: "rev-1", name: "Summarize", steps: [],
-        inputs: [{ name: "topic", kind: "text" }], outputs: [] },
+        inputs: [{ name: "topic", kind }], outputs: [] },
     },
     version: 1, inputs: { topic }, sources: {}, parameters: {}, outputs: {}, lastInputHash: "", childRunId: "",
   });
 }
 
-function setup(initial = "solar") {
+function setup(initial: unknown = "solar", kind = "text") {
   const request = vi.fn<WsTransport["request"]>().mockImplementation(async (_topic, intent) =>
     intent === "workflowLibrary" ? [] : true);
   const store = new SceneStore({ request, fireIntent: vi.fn(), subscribe: vi.fn(() => () => {}) } as unknown as WsTransport);
@@ -33,8 +33,8 @@ function setup(initial = "solar") {
       </ReactFlowProvider>
     </OverlayProvider>
   );
-  const utils = render(view(state(initial)));
-  return { request, push: (topic: string) => utils.rerender(view(state(topic))) };
+  const utils = render(view(state(initial, kind)));
+  return { request, push: (topic: unknown) => utils.rerender(view(state(topic, kind))) };
 }
 
 const field = () => screen.getByRole("textbox", { name: "Topic" });
@@ -88,5 +88,29 @@ describe("WorkflowNodeView configuration freshness (#1154)", () => {
     expect((configureCalls(request)[0][2] as unknown[])[1]).toMatchObject({
       inputs: { topic: "solar power" }, expected_configuration: { inputs: { topic: "solar" } },
     });
+  });
+});
+
+describe("WorkflowNodeView typed JSON configuration (#1193)", () => {
+  it.each(["Save inputs", "Preview run"])("%s submits a number with a boolean baseline", async (action) => {
+    const user = userEvent.setup();
+    const { request } = setup(true, "json");
+    const input = screen.getByRole("textbox", { name: "Topic (json)" });
+    expect(input).toHaveValue("true");
+    fireEvent.change(input, { target: { value: "1" } });
+    await user.click(screen.getByRole("button", { name: action }));
+    await waitFor(() => expect(configureCalls(request)).toHaveLength(1));
+    expect((configureCalls(request)[0][2] as unknown[])[1]).toMatchObject({
+      inputs: { topic: 1 }, expected_configuration: { inputs: { topic: true } },
+    });
+  });
+
+  it("a clean JSON editor follows an authoritative boolean-to-number edit", () => {
+    const { push } = setup(true, "json");
+    const input = () => screen.getByRole("textbox", { name: "Topic (json)" });
+    expect(input()).toHaveValue("true");
+    push(1);
+    expect(input()).toHaveValue("1");
+    expect(screen.queryByText("Inputs changed")).toBeNull();
   });
 });

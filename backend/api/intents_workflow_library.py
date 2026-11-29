@@ -110,11 +110,7 @@ def register_workflow_library(bus, document, connect, serialize_mutation):
                 # that stayed open across an undo or another change must not
                 # silently overwrite newer values.
                 expected = payload.get("expected_configuration")
-                if expected is not None and (
-                        not isinstance(expected, dict)
-                        or current["inputs"] != expected.get("inputs")
-                        or current["parameters"] != expected.get("parameters")
-                        or current.get("sources", {}) != (expected.get("sources") or {})):
+                if expected is not None and not canvas.configuration_matches(current, expected):
                     raise ValueError("This node's inputs changed since you started editing. "
                                      "Reload them, then save again.")
                 mutate = lambda: canvas.configure(document, node, payload["inputs"], payload["parameters"], payload.get("sources", {}))

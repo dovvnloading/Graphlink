@@ -13,6 +13,7 @@ from backend.workflow.contracts import (
 from backend.workflow.library import (
     FORMAT, canonical, configured_spec, library_registry, make_document, ordered_steps, typed_inputs,
 )
+from backend.workflow.ports import json_values_equal
 
 KIND = "graph_runner.workflow"
 
@@ -123,6 +124,21 @@ def contains_dependency(document, source_id, target_id):
     return False
 
 
+def configuration_matches(current, expected) -> bool:
+    """Compare editor configurations using typed JSON value equality.
+
+    A missing or null baseline sources field is the legacy empty mapping.
+    Equivalent numeric spellings keep the stored value and its run hash
+    unchanged; a real change still invalidates all saved results.
+    """
+    if not isinstance(expected, dict):
+        return False
+    sources = expected.get("sources")
+    return (json_values_equal(current["inputs"], expected.get("inputs"))
+            and json_values_equal(current["parameters"], expected.get("parameters"))
+            and json_values_equal(current.get("sources", {}), {} if sources is None else sources))
+
+
 def configure(document, node, inputs, parameters, sources):
     old = data(node)
     spec = configured_spec(old["document"], parameters)
@@ -142,7 +158,7 @@ def configure(document, node, inputs, parameters, sources):
             raise ValueError("A workflow connection cannot form a cycle.")
     if len(canonical(inputs).encode()) > 1_000_000:
         raise ValueError("Workflow inputs are too large.")
-    if old["inputs"] != inputs or old["parameters"] != parameters or old.get("sources", {}) != sources:
+    if not configuration_matches(old, {"inputs": inputs, "parameters": parameters, "sources": sources}):
         old.update(inputs=inputs, sources=sources, parameters=parameters, outputs={}, lastInputHash="", childRunId="")
         node.state = PluginStateSnapshot.from_data(old)
 
