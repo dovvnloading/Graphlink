@@ -10,7 +10,7 @@ import sqlite3
 from datetime import datetime, timezone
 
 from backend.secret_scrub import scrub
-from backend.workflow.library import canonical, identifier, validate_library_document
+from backend.workflow.library import canonical, identifier, validate_document, validate_library_document
 
 
 def migrate(conn: sqlite3.Connection) -> None:
@@ -108,6 +108,55 @@ def save(conn, document, *, name, workflow_id=None, expected_revision=None):
     conn.execute("INSERT INTO workflow_library_versions VALUES (?, ?, ?, ?, ?)",
                  (workflow_id, revision, version, datetime.now(timezone.utc).isoformat(), canonical(document)))
     return {"workflow_id": workflow_id, "revision": revision, "version": version}
+
+
+def restore_archive_pin(conn, document, version):
+    """Restore a validated canvas pin in the caller's write transaction.
+
+    Never allocate a replacement identity or overwrite an immutable version.
+    A new family is archived (resolvable by pin, not a new visible library
+    entry). Import must not silently replace the latest visible version of
+    an existing family. The caller holds the SQLite writer lock.
+    """
+    frozen = validate_document(document)
+    if canonical(frozen) != canonical(document) or type(version) is not int or not 1 <= version <= 2**63 - 1:
+        raise ValueError("Invalid pinned Workflow definition or version in workspace archive.")
+    spec = frozen["spec"]
+    workflow_id, revision = spec["workflow_id"], spec["revision"]
+    name = _name(spec["name"])
+    rows = conn.execute(
+        "SELECT revision, version, document_json FROM workflow_library_versions "
+        "WHERE workflow_id = ? AND (revision = ? OR version = ?)",
+        (workflow_id, revision, version),
+    ).fetchall()
+    if rows:
+        if (len(rows) == 1 and rows[0][:2] == (revision, version)
+                and canonical(json.loads(rows[0][2])) == canonical(frozen)):
+            return
+        raise ValueError(
+            "Workspace archive conflicts with an existing pinned Workflow revision or version. "
+            "Import into a separate Graphlink data directory; existing definitions were not changed."
+        )
+
+    family = conn.execute(
+        "SELECT deleted FROM workflow_library WHERE workflow_id = ?", (workflow_id,),
+    ).fetchone()
+    if family is None:
+        conn.execute("INSERT INTO workflow_library (workflow_id, name, deleted) VALUES (?, ?, 1)",
+                     (workflow_id, name))
+    elif family[0] == 0:
+        latest = conn.execute(
+            "SELECT MAX(version) FROM workflow_library_versions WHERE workflow_id = ?", (workflow_id,),
+        ).fetchone()[0]
+        if latest is None or version > latest:
+            raise ValueError(
+                "Workspace archive would replace the latest version of an existing Workflow Library entry. "
+                "Import into a separate Graphlink data directory; the existing entry was not changed."
+            )
+    conn.execute(
+        "INSERT INTO workflow_library_versions VALUES (?, ?, ?, ?, ?)",
+        (workflow_id, revision, version, datetime.now(timezone.utc).isoformat(), canonical(frozen)),
+    )
 
 
 def rename(conn, workflow_id, name):

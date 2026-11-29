@@ -78,6 +78,26 @@ and chart/report definitions may run as pinned nodes even when they cannot be
 unpacked into editable canvas operations. Do not treat an imported definition
 as a grant to execute code or make external requests.
 
+**Workspace archives** (`.graphlink`) are different from standalone workflow
+files: they carry each canvas Workflow node's existing frozen definition and
+version, including definitions stored in content-addressed node-state assets.
+Import revalidates these pure definitions and restores their exact library
+IDs and revisions atomically with the graphs. Identical existing revisions
+are reused. Newly recovered library families are archived (hidden from the
+regular library list, but their pins remain runnable). Unrelated definitions,
+presets, approvals and detached-run policies are not imported. Missing or
+invalid Workflow snapshots, conflicting revisions/versions, and a new revision
+that would replace an existing visible library entry's latest version cause
+a clear refusal rather than an incomplete import. Use a separate Graphlink
+data directory if the destination has conflicting definitions.
+
+Older workspace archives with intact embedded Workflow state are supported
+without changing the archive format. If a workspace was imported before
+this repair and has a missing library revision, reimport its original
+archive to recover the pin (this creates another copy of its graphs).
+Separately importing a `.graphlink-workflow` file still creates a new
+identity and does not repair existing pins.
+
 ### Built-in starters
 
 Under **Starters** in the Workflows tab, choose **Add to library**. The
