@@ -19,6 +19,7 @@ import { HistogramChartMarks } from "./HistogramChartMarks";
 import { BoxplotChartMarks } from "./BoxplotChartMarks";
 import { ChartTooltip, type TooltipContent } from "./ChartTooltip";
 import { linearFits } from "./linearFit";
+import { svgLocalPoint } from "./chartLocalPoint";
 import {
   chartFrame, datumAt, domainFromPixels, panDomain, scaleFor, zoomDomain,
   type ViewDomains,
@@ -113,17 +114,18 @@ export function ChartAnalysisPane({
     const point = datumAt(px, py, frame, current);
     return { px, py, ...point };
   }
-  function eventPoint(event: PointerEvent<SVGSVGElement> | WheelEvent<SVGSVGElement>): Pointer {
-    const rect = event.currentTarget.getBoundingClientRect();
-    const p = clampPoint(event.clientX - rect.left, event.clientY - rect.top);
-    return pointAt(p.px, p.py);
+  function eventPoint(event: PointerEvent<SVGSVGElement> | WheelEvent<SVGSVGElement>) {
+    const local = svgLocalPoint(event.currentTarget, event.clientX, event.clientY);
+    if (!local) return null;
+    const p = clampPoint(local.x, local.y);
+    return { point: pointAt(p.px, p.py), inside: inside(local.x, local.y) };
   }
 
   function onPointerDown(event: PointerEvent<SVGSVGElement>): void {
     if (event.button !== 0) return;
-    const rect = event.currentTarget.getBoundingClientRect();
-    if (!inside(event.clientX - rect.left, event.clientY - rect.top)) return;
-    const p = eventPoint(event);
+    const located = eventPoint(event);
+    if (!located?.inside) return;
+    const p = located.point;
     setCursor(p);
     if (mode === "label") {
       withAnnotation({ kind: "label", x: p.x, y: p.y, text: labelText });
@@ -135,9 +137,10 @@ export function ChartAnalysisPane({
   }
 
   function onPointerMove(event: PointerEvent<SVGSVGElement>): void {
-    const p = eventPoint(event);
-    const rect = event.currentTarget.getBoundingClientRect();
-    setCursor(inside(event.clientX - rect.left, event.clientY - rect.top) ? p : null);
+    const located = eventPoint(event);
+    setCursor(located?.inside ? located.point : null);
+    if (!located) return;
+    const p = located.point;
     const active = drag.current;
     if (!active || active.id !== event.pointerId) return;
     active.last = p;
@@ -162,7 +165,9 @@ export function ChartAnalysisPane({
     setSelection(null);
     if (active.mode === "pan") return;
     const a = active.start;
-    const b = eventPoint(event);
+    const located = eventPoint(event);
+    if (!located) return;
+    const b = located.point;
     const dx = Math.abs(b.px - a.px);
     const dy = Math.abs(b.py - a.py);
     if (active.mode === "zoom") {
@@ -186,10 +191,12 @@ export function ChartAnalysisPane({
 
   function onWheel(event: WheelEvent<SVGSVGElement>): void {
     if (!interactive && !event.ctrlKey) return;
+    const located = eventPoint(event);
+    if (!located) return;
     event.preventDefault();
     event.stopPropagation();
     if (!interactive) onActivate();
-    const p = eventPoint(event);
+    const p = located.point;
     const factor = event.deltaY < 0 ? 1.15 : 1 / 1.15;
     setView({
       x: analysis.lockX ? current.x : zoomDomain(current.x, frame.xKind, p.x, factor),

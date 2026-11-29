@@ -41,7 +41,13 @@ export function tooltipPositionFromEvent(
   event: ReactPointerEvent<Element>,
   wrapperRef: RefObject<HTMLElement>,
 ): { x: number; y: number } {
-  const rect = wrapperRef.current?.getBoundingClientRect();
-  if (!rect) return { x: 0, y: 0 };
-  return { x: event.clientX - rect.left + 12, y: event.clientY - rect.top + 12 };
+  const wrapper = wrapperRef.current;
+  const rect = wrapper?.getBoundingClientRect();
+  if (!wrapper || !rect || !(rect.width > 0 && rect.height > 0)) return { x: 0, y: 0 };
+  // The HTML tooltip is positioned in unscaled wrapper CSS pixels. Its
+  // client rect includes outer canvas scaling, unlike offsetWidth/Height.
+  return {
+    x: (event.clientX - rect.left) * (wrapper.offsetWidth || rect.width) / rect.width - wrapper.clientLeft + 12,
+    y: (event.clientY - rect.top) * (wrapper.offsetHeight || rect.height) / rect.height - wrapper.clientTop + 12,
+  };
 }

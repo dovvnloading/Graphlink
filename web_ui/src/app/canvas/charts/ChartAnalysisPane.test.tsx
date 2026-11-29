@@ -87,6 +87,65 @@ describe("analysis interactions on numerical charts", () => {
     expect(container.querySelectorAll(".chart-analysis-crosshair")).toHaveLength(2);
   });
 
+  it.each([0.5, 1, 2])("maps crosshair, annotations and zoom consistently at canvas scale %s", (scale) => {
+    const save = vi.fn();
+    const { container } = render(<ChartRenderer chartType="scatter" chartData={scatter} onAnalysisChange={save} />);
+    const svg = svgFor(container);
+    let currentScale = 1;
+    Object.defineProperty(svg, "getScreenCTM", { value: () => ({
+      a: currentScale, b: 0, c: 0, d: currentScale, e: 40, f: 20,
+    }) });
+    const at = (x: number, y: number) => ({
+      clientX: 40 + x * currentScale, clientY: 20 + y * currentScale,
+    });
+    const cursor = () => screen.getByRole("status").textContent;
+    fireEvent.pointerMove(svg, { pointerId: 1, ...at(260, 150) });
+    const expectedCursor = cursor();
+    expect(expectedCursor).toContain("X:");
+    currentScale = scale;
+    fireEvent.pointerMove(svg, { pointerId: 1, ...at(260, 150) });
+    expect(cursor()).toBe(expectedCursor);
+
+    openTools();
+    fireEvent.click(screen.getByRole("button", { name: "Text label" }));
+    fireEvent.change(screen.getByLabelText("Annotation text"), { target: { value: "Point" } });
+    currentScale = 1;
+    fireEvent.pointerDown(svg, { button: 0, pointerId: 1, ...at(260, 100) });
+    const first = save.mock.calls[0][0] as ChartAnalysis;
+    currentScale = scale;
+    fireEvent.pointerDown(svg, { button: 0, pointerId: 1, ...at(260, 100) });
+    const second = save.mock.calls[1][0] as ChartAnalysis;
+    expect(second.annotations[1]).toEqual(first.annotations[0]);
+
+    fireEvent.click(screen.getByRole("button", { name: "Box zoom" }));
+    const mark = () => svg.querySelector(".chart-scientific-point circle")?.getAttribute("cx");
+    const zoom = () => {
+      fireEvent.pointerDown(svg, { button: 0, pointerId: 1, ...at(100, 60) });
+      fireEvent.pointerMove(svg, { pointerId: 1, ...at(450, 140) });
+      fireEvent.pointerUp(svg, { pointerId: 1, ...at(450, 140) });
+    };
+    currentScale = 1;
+    const original = mark();
+    zoom();
+    const expectedMark = mark();
+    expect(expectedMark).not.toBe(original);
+    fireEvent.click(screen.getByRole("button", { name: "Reset view" }));
+    currentScale = scale;
+    zoom();
+    expect(mark()).toBe(expectedMark);
+  });
+
+  it("ignores unavailable SVG geometry rather than committing incorrect annotations", () => {
+    const save = vi.fn();
+    const { container } = render(<ChartRenderer chartType="scatter" chartData={scatter} onAnalysisChange={save} />);
+    openTools();
+    fireEvent.click(screen.getByRole("button", { name: "Text label" }));
+    const svg = svgFor(container);
+    Object.defineProperty(svg, "getScreenCTM", { value: () => null });
+    fireEvent.pointerDown(svg, { button: 0, pointerId: 1, clientX: 260, clientY: 100 });
+    expect(save).not.toHaveBeenCalled();
+  });
+
   it("box zoom changes data-space marks (not SVG scale), pans, and resets with one click", () => {
     const { container } = render(<ChartRenderer chartType="scatter" chartData={scatter} />);
     const svg = svgFor(container);

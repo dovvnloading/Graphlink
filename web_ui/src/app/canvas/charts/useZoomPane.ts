@@ -11,6 +11,7 @@
  */
 
 import { useRef, useState, type PointerEvent as ReactPointerEvent, type WheelEvent as ReactWheelEvent } from "react";
+import { svgLocalPoint } from "./chartLocalPoint";
 
 export interface ZoomState {
   scale: number;
@@ -52,12 +53,12 @@ export function useZoomPane(interactive = true, activate: () => void = () => {})
 
   const onWheel = (event: ReactWheelEvent<SVGSVGElement>) => {
     if (!interactive && !event.ctrlKey) return;
+    const point = svgLocalPoint(event.currentTarget, event.clientX, event.clientY);
+    if (!point) return;
     event.preventDefault();
     event.stopPropagation();
     if (!interactive) activate();
-    const rect = event.currentTarget.getBoundingClientRect();
-    const pointerX = event.clientX - rect.left;
-    const pointerY = event.clientY - rect.top;
+    const { x: pointerX, y: pointerY } = point;
     setZoom((prev) => {
       const factor = event.deltaY < 0 ? WHEEL_ZOOM_FACTOR : 1 / WHEEL_ZOOM_FACTOR;
       const nextScale = Math.min(MAX_SCALE, Math.max(MIN_SCALE, prev.scale * factor));
@@ -73,23 +74,27 @@ export function useZoomPane(interactive = true, activate: () => void = () => {})
 
   const onPointerDown = (event: ReactPointerEvent<SVGSVGElement>) => {
     if (zoom.scale <= MIN_SCALE) return;
+    const point = svgLocalPoint(event.currentTarget, event.clientX, event.clientY);
+    if (!point) return;
     dragRef.current = {
       pointerId: event.pointerId,
-      startX: event.clientX,
-      startY: event.clientY,
+      startX: point.x,
+      startY: point.y,
       originX: zoom.x,
       originY: zoom.y,
     };
-    event.currentTarget.setPointerCapture(event.pointerId);
+    event.currentTarget.setPointerCapture?.(event.pointerId);
   };
 
   const onPointerMove = (event: ReactPointerEvent<SVGSVGElement>) => {
     const drag = dragRef.current;
     if (!drag || drag.pointerId !== event.pointerId) return;
+    const point = svgLocalPoint(event.currentTarget, event.clientX, event.clientY);
+    if (!point) return;
     setZoom((prev) => ({
       ...prev,
-      x: drag.originX + (event.clientX - drag.startX),
-      y: drag.originY + (event.clientY - drag.startY),
+      x: drag.originX + (point.x - drag.startX),
+      y: drag.originY + (point.y - drag.startY),
     }));
   };
 

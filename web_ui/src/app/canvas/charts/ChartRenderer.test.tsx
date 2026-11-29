@@ -190,6 +190,46 @@ describe("ChartRenderer", () => {
     expect(screen.queryByRole("tooltip")).toBeNull();
   });
 
+  it.each([0.5, 1, 2])("anchors legacy wheel zoom and pan in chart units at canvas scale %s", (scale) => {
+    const { container } = render(<ChartRenderer chartType="bar" chartData={SAMPLE_DATA.bar} />);
+    const svg = container.querySelector(".chart-canvas-svg") as SVGSVGElement;
+    Object.defineProperty(svg, "getScreenCTM", { value: () => ({
+      a: scale, b: 0, c: 0, d: scale, e: 40, f: 20,
+    }) });
+    const group = svg.querySelector("g")!;
+    fireEvent.focus(svg);
+    const at = (x: number, y: number) => ({ clientX: 40 + x * scale, clientY: 20 + y * scale });
+    fireEvent.wheel(svg, { deltaY: -100, ...at(100, 80) });
+    function transform() {
+      return group.getAttribute("transform")!.match(/-?[\d.]+(?:e[+-]?\d+)?/gi)!.map(Number);
+    }
+    const [x, y, z] = transform();
+    expect(z).toBeCloseTo(1.15);
+    expect(x + 100 * z).toBeCloseTo(100);
+    expect(y + 80 * z).toBeCloseTo(80);
+    fireEvent.pointerDown(svg, { button: 0, pointerId: 1, ...at(100, 80) });
+    fireEvent.pointerMove(svg, { pointerId: 1, ...at(130, 95) });
+    fireEvent.pointerUp(svg, { pointerId: 1, ...at(130, 95) });
+    const [nextX, nextY, nextZ] = transform();
+    expect(nextX - x).toBeCloseTo(30);
+    expect(nextY - y).toBeCloseTo(15);
+    expect(nextZ).toBeCloseTo(z);
+  });
+
+  it("positions HTML chart tooltips in unscaled wrapper pixels", () => {
+    const { container } = render(<ChartRenderer chartType="bar" chartData={SAMPLE_DATA.bar} />);
+    const wrapper = container.querySelector(".chart-canvas-wrapper") as HTMLElement;
+    Object.defineProperties(wrapper, { offsetWidth: { value: 600 }, offsetHeight: { value: 400 } });
+    vi.spyOn(wrapper, "getBoundingClientRect").mockReturnValue({
+      width: 1200, height: 800, left: 40, top: 20, right: 1240, bottom: 820, x: 40, y: 20,
+      toJSON: () => ({}),
+    });
+    fireEvent.pointerMove(container.querySelector(".chart-canvas-svg rect")!, {
+      clientX: 240, clientY: 180,
+    });
+    expect(screen.getByRole("tooltip")).toHaveStyle({ left: "112px", top: "92px" });
+  });
+
   it("zooms in on wheel-up and shows a reset control, which restores the original transform", () => {
     const { container } = render(<ChartRenderer chartType="bar" chartData={SAMPLE_DATA.bar} />);
     const svg = container.querySelector(".chart-canvas-svg")!;
