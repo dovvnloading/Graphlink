@@ -248,7 +248,7 @@ describe("Fal Media Studio node", () => {
       {url: "https://v3.fal.media/files/audio.mp3", kind: "audio"},
     ];
     const { container } = setup({
-      mediaOverride: { status: "completed", history: [{
+      mediaOverride: { status: "completed", prompt: "Superseded draft", history: [{
         modelId: "fal-ai/mixed", modelName: "Mixed Media", mode: "video",
         prompt: "Singing planet", requestId: "job-1", createdAt: "2026-11-13T00:00:00Z", outputs,
       }] },
@@ -258,6 +258,32 @@ describe("Fal Media Studio node", () => {
     expect(container.querySelector("video")).toHaveAttribute("src", outputs[1].url);
     expect(container.querySelector("audio")).toHaveAttribute("src", outputs[2].url);
     expect(screen.getAllByRole("link", { name: /Open generated/ })).toHaveLength(3);
+    const gallery = within(screen.getByRole("region", { name: "Generated media library" }));
+    expect(gallery.getByText("Singing planet")).toBeInTheDocument();
+    expect(gallery.queryByText("Superseded draft")).not.toBeInTheDocument();
+    expect(image).toHaveAttribute("alt", "Singing planet");
+    expect(container.querySelector("video")).toHaveAttribute("aria-label", "Singing planet");
+    expect(container.querySelector("audio")).toHaveAttribute("aria-label", "Singing planet");
+  });
+
+  it("omits an unavailable caption and uses generic accessible media labels", () => {
+    const { container } = setup({
+      mediaOverride: { status: "completed", prompt: "Unused draft", history: [{
+        modelId: "fal-ai/mixed", modelName: "Mixed Media", mode: "all",
+        prompt: "", requestId: "job-2", createdAt: "2026-11-13T00:00:00Z",
+        outputs: [
+          {url: "https://v3.fal.media/files/image.png", kind: "image"},
+          {url: "https://v3.fal.media/files/clip.mp4", kind: "video"},
+          {url: "https://v3.fal.media/files/audio.mp3", kind: "audio"},
+        ],
+      }] },
+    });
+    const gallery = within(screen.getByRole("region", { name: "Generated media library" }));
+    expect(gallery.queryByText("Unused draft")).not.toBeInTheDocument();
+    expect(container.querySelector(".fal-studio-job-prompt")).not.toBeInTheDocument();
+    expect(gallery.getByRole("img", { name: "Generated image" })).toBeInTheDocument();
+    expect(container.querySelector("video")).toHaveAttribute("aria-label", "Generated video");
+    expect(container.querySelector("audio")).toHaveAttribute("aria-label", "Generated audio");
   });
 
   it("requires an explicit confirmation before cancelling a running paid request", async () => {

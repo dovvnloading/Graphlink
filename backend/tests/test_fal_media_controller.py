@@ -168,6 +168,65 @@ def test_end_to_end_schema_selection_quote_billing_and_output(tmp_path, monkeypa
     assert "fal-ai/flux/schnell" in recorder.snapshots[-1]["payload"]["nodes"][0]["falMediaJson"]
 
 
+def test_generation_captions_survive_save_restore_and_distinct_jobs(tmp_path, monkeypatch):
+    from backend.session_load import _restore_fal_media_payload
+    from backend.session_save import _serialize_fal_media_node
+
+    doc, node, bus, manager, _ = create_studio(tmp_path)
+    request_ids = [REQUEST_ID, "764cabcf-b745-4b3e-ae38-1200304cf45c"]
+    remaining_ids = iter(request_ids)
+
+    class DistinctJobs(FakeFal):
+        def submit(self, model_id, arguments, *, options=None):
+            response = super().submit(model_id, arguments, options=options)
+            return {**response, "request_id": next(remaining_ids)}
+
+    fake = DistinctJobs()
+    monkeypatch.setattr(FalMediaController, "_client", lambda self, **kwargs: fake)
+    generations = [
+        ("audio", "text-to-speech", "fal-ai/elevenlabs/tts/multilingual-v2",
+         {"text": "First transcript", "voice": "calm"}, "First transcript"),
+        ("image", "text-to-image", "fal-ai/flux/schnell",
+         {"prompt": "Second image", "seed": 99}, "Second image"),
+    ]
+    for index, (mode, operation, model_id, arguments, caption) in enumerate(generations):
+        fake.finished = False
+        invoke(bus, "prepareFalMedia", node.id, mode, operation, model_id, "Example",
+               "Unused draft", json.dumps(arguments))
+        invoke(bus, "generateFalMedia", node.id, read_media(node)["quote"]["id"])
+        invoke(bus, "refreshFalMedia", node.id)
+        pending = read_media(node)
+        assert pending["status"] == "queued"
+        assert pending["requestId"] == request_ids[index]
+        assert pending["submittedPrompt"] == caption
+        assert [call for call in fake.calls if call[0] == "submit"][-1] == (
+            "submit", model_id, arguments, {"store_io": False},
+        )
+
+        # Exercise the real saved-scene payload and a new controller, without
+        # carrying any of the former controller's in-memory submission state.
+        saved = _serialize_fal_media_node(node)
+        restored = _restore_fal_media_payload({"position": {"x": 15, "y": 30}, **saved})
+        node.state = restored.state
+        assert read_media(node)["submittedPrompt"] == caption
+        fake.finished = True
+        restarted = FalMediaController(bus, doc, manager)
+        asyncio.run(restarted.refresh(node.id))
+        after = read_media(node)
+        assert after["status"] == "completed"
+        assert after["submittedPrompt"] is None
+        assert after["history"][0]["prompt"] == caption
+        assert after["history"][0]["requestId"] == request_ids[index]
+
+    history = read_media(node)["history"]
+    assert [(entry["requestId"], entry["prompt"]) for entry in history] == [
+        (request_ids[1], "Second image"), (request_ids[0], "First transcript"),
+    ]
+    assert [call[0] for call in fake.calls] == [
+        "pricing", "estimate", "submit", "status", "status", "result",
+    ] * 2
+
+
 def test_favorite_setting_is_replay_safe_and_reflected_in_catalog(tmp_path, monkeypatch):
     doc, node, bus, manager, _ = create_studio(tmp_path)
     fake = FakeFal()

@@ -14,7 +14,7 @@ from backend.domain.node_states import FalMediaState
 from backend.fal_integration import FalError
 from backend.fal_media_domain import (
     completed_media, fresh_media, model_catalog_page, outputs_for,
-    parse_arguments, read_media, request_arguments, store_media,
+    parse_arguments, read_media, request_arguments, request_caption, store_media,
     summarize_schema, validate_edit,
 )
 from graphlink_settings_store import SettingsManager
@@ -146,6 +146,73 @@ def test_speech_prompt_maps_to_text_parameter_not_image_prompt():
     media["argumentsJson"] = '{"text":"Advanced transcript","voice":"calm"}'
     assert request_arguments(media)["text"] == "Advanced transcript"
     assert "prompt" not in request_arguments(media)
+    completed = completed_media(media, {"audio": {"url": "https://v3.fal.media/voice.mp3"}})
+    assert completed["history"][0]["prompt"] == request_arguments(media)["text"]
+
+
+@pytest.mark.parametrize("mode,operation,draft,arguments,expected", [
+    ("audio", "text-to-speech", "Original draft",
+     {"text": "Actual submitted text", "voice": "calm"}, "Actual submitted text"),
+    ("image", "text-to-image", "Original draft", {"prompt": "Actual image"}, "Actual image"),
+    ("video", "text-to-video", "Original draft", {"prompt": "Actual video"}, "Actual video"),
+    ("image", "text-to-image", "  Ordinary prompt  ", {"seed": 5}, "Ordinary prompt"),
+    ("audio", "text-to-speech", "", {"text": "JSON-only speech"}, "JSON-only speech"),
+    ("image", "text-to-image", "", {"prompt": "JSON-only image"}, "JSON-only image"),
+    ("image", "text-to-image", "Old", {"prompt": "🌅" * 450}, "🌅" * 400),
+    ("image", "text-to-image", "Old", {"prompt": ""}, "Old"),
+    ("image", "text-to-image", "Old", {"prompt": ["structured"]}, ""),
+    ("audio", "text-to-speech", "Old", {"text": True}, ""),
+    ("audio", "text-to-audio", "", {"audio_url": "https://example.test/input.wav"}, ""),
+    ("all", "all", "Unused draft", {"prompt": "Recognized prompt"}, "Recognized prompt"),
+    ("all", "all", "Unused draft", {"text": "Recognized text"}, "Recognized text"),
+    ("all", "all", "Unused draft", {"prompt": "One", "text": "Two"}, ""),
+    ("all", "all", "Unused draft", {"audio_url": "https://example.test/input.wav"}, ""),
+    ("all", "all", "Unused draft", {}, ""),
+    ("all", "all", "Unused draft", {"prompt": 12, "text": " "}, ""),
+], ids=[
+    "tts-override", "image-override", "video-override", "ordinary-trimmed",
+    "json-only-tts", "json-only-image", "unicode-bound", "empty-override-falls-back",
+    "structured-prompt", "boolean-text", "no-text", "all-prompt", "all-text",
+    "all-ambiguous", "all-nonstandard", "all-empty", "all-nonstring",
+])
+def test_completed_caption_matches_submitted_text(mode, operation, draft, arguments, expected):
+    media = validate_edit(fresh_media(), mode, operation, "fal-ai/example",
+                          "Example", draft, json.dumps(arguments))
+    media["requestId"] = "job"
+    # Existing in-flight jobs had no captured caption. The frozen arguments
+    # are still authoritative; completion must not mutate the old state.
+    media.pop("submittedPrompt")
+    before = json.dumps(media)
+    assert completed_media(media, {})["history"][0]["prompt"] == expected
+    assert json.dumps(media) == before
+    assert request_caption(media, request_arguments(media)) == expected
+
+
+@pytest.mark.parametrize("captured", ["Exact submitted caption", "", "x" * 450],
+                         ids=["exact", "explicitly-absent", "bounded"])
+def test_captured_caption_survives_serialization_and_takes_precedence(captured):
+    media = fresh_media()
+    media.update(status="queued", requestId="new", prompt="Different draft", submittedPrompt=captured,
+                 history=[{"requestId": "old", "prompt": "Legacy caption"}])
+    doc = SceneDocument()
+    node = doc.add_plugin_node("fal_media", 20, 40, None,
+                               title="Fal Media Studio", state=FalMediaState())
+    store_media(node, media)
+    restored = read_media(node)
+    finished = completed_media(restored, {})
+    assert finished["history"][0]["prompt"] == captured[:400]
+    assert finished["history"][1] == media["history"][0]
+    assert finished["submittedPrompt"] is None
+    assert restored["status"] == "queued"
+
+
+@pytest.mark.parametrize("raw", ["not-json", "{}", "[]"])
+def test_unrecoverable_legacy_input_does_not_discard_result(raw):
+    media = fresh_media()
+    media.update(argumentsJson=raw, requestId="legacy")
+    finished = completed_media(media, {"images": [{"url": "https://v3.fal.media/output.png"}]})
+    assert finished["history"][0]["prompt"] == ""
+    assert len(finished["history"][0]["outputs"]) == 1
 
 
 def test_output_gallery_handles_multiple_modalities_without_blob_inline():

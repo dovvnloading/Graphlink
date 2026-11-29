@@ -26,6 +26,7 @@ MODES = {
 DEFAULT_OPERATION = {mode: categories[0] for mode, categories in MODES.items()}
 MAX_ARGUMENT_BYTES = 24 * 1024 * 1024
 MAX_HISTORY = 12
+MAX_CAPTION_CHARS = 400
 MAX_CATALOG_MODELS = 120
 MAX_RESULTS = 12
 
@@ -40,6 +41,7 @@ def fresh_media() -> dict[str, Any]:
         "argumentsJson": "{}",
         "status": "idle",
         "requestId": "",
+        "submittedPrompt": None,  # None means no captured submission (legacy state).
         "queuePosition": 0,
         "error": "",
         "history": [],
@@ -64,6 +66,8 @@ def read_media(node) -> dict[str, Any]:
     if not isinstance(state.get("history"), list):
         state["history"] = []
     state["history"] = state["history"][:MAX_HISTORY]
+    captured = state["submittedPrompt"]
+    state["submittedPrompt"] = captured[:MAX_CAPTION_CHARS] if isinstance(captured, str) else None
     return state
 
 
@@ -119,6 +123,10 @@ def parse_arguments(raw: str) -> dict[str, Any]:
     return decoded
 
 
+def _primary_text_field(media: dict) -> str:
+    return "text" if media.get("operation") == "text-to-speech" else "prompt"
+
+
 def request_arguments(media: dict) -> dict:
     """Merge the primary creative text with model-specific JSON.
 
@@ -131,12 +139,34 @@ def request_arguments(media: dict) -> dict:
     if media.get("mode") == "all":
         return args  # Send exactly the model-specific fields, including {} for optional inputs.
     prompt = str(media.get("prompt") or "").strip()
-    primary_field = "text" if media.get("operation") == "text-to-speech" else "prompt"
+    primary_field = _primary_text_field(media)
     if prompt and not args.get(primary_field):
         args[primary_field] = prompt
     if not args:
         raise FalError("Enter creative text or model-specific input parameters before generating.")
     return args
+
+
+def request_caption(media: dict, arguments: dict) -> str:
+    """Bound the exact submitted primary text; never infer it from the draft."""
+    fields = ("prompt", "text") if media.get("mode") == "all" else (_primary_text_field(media),)
+    values = [arguments.get(field) for field in fields]
+    texts = [value for value in values if isinstance(value, str) and value.strip()]
+    # All models has no conventional field. Do not guess between two inputs.
+    return texts[0][:MAX_CAPTION_CHARS] if len(texts) == 1 else ""
+
+
+def _completed_caption(media: dict) -> str:
+    captured = media.get("submittedPrompt")
+    if isinstance(captured, str):
+        return captured[:MAX_CAPTION_CHARS]
+    # Older active jobs retain frozen inputs but have no captured caption.
+    # Missing or malformed inputs must not prevent an already-paid result
+    # from being recorded (e.g. imported or externally attached results).
+    try:
+        return request_caption(media, request_arguments(media))
+    except FalError:
+        return ""
 
 
 def outputs_for(data: Any, mode: str) -> list[dict[str, str]]:
@@ -154,11 +184,13 @@ def completed_media(media: dict, result: Any, *, now: str | None = None) -> dict
     updated["error"] = ""
     updated["queuePosition"] = 0
     updated["quote"] = None
+    caption = _completed_caption(updated)
+    updated["submittedPrompt"] = None
     updated["history"] = [{
         "modelId": updated["modelId"],
         "modelName": updated["modelName"] or updated["modelId"],
         "mode": updated["mode"],
-        "prompt": updated["prompt"][:400],
+        "prompt": caption,
         "requestId": updated["requestId"],
         "createdAt": now or datetime.now(timezone.utc).isoformat(),
         "outputs": outputs,

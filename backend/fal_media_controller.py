@@ -22,7 +22,7 @@ from backend.domain.node_states import FalMediaState
 from backend.fal_integration import FalClient, FalError, model_path
 from backend.fal_media_domain import (
     MAX_CATALOG_MODELS, completed_media, model_catalog_page,
-    read_media, request_arguments, store_media, summarize_schema,
+    read_media, request_arguments, request_caption, store_media, summarize_schema,
 )
 
 logger = logging.getLogger(__name__)
@@ -300,8 +300,9 @@ class FalMediaController:
         self._pending_quotes.pop(node_id, None)
         self._submissions_in_flight.add(node_id)
         try:
+            caption = request_caption(media, args)
             media.update({"status": "submitting", "requestId": "", "queuePosition": 0,
-                          "error": "", "quote": None})
+                          "error": "", "quote": None, "submittedPrompt": caption})
             store_media(node, media)
             await self._publish()
             try:
@@ -337,7 +338,7 @@ class FalMediaController:
             if live is node:
                 pending = read_media(live)
                 pending.update({"requestId": request_id, "status": "queued",
-                                "queuePosition": position})
+                                "queuePosition": position, "submittedPrompt": caption})
                 store_media(live, pending)
                 await self._publish()
             try:
@@ -409,6 +410,7 @@ class FalMediaController:
         if code == "COMPLETED":
             if status.get("error"):
                 update["status"] = "failed"
+                update["submittedPrompt"] = None
                 update["error"] = "Fal marked the request as unsuccessful. Review inputs or try a different model."
             else:
                 update = completed_media(update, result)
@@ -439,7 +441,8 @@ class FalMediaController:
         media = read_media(node)
         if media["status"] != "unconfirmed":
             raise FalError("This studio has no unconfirmed submission.")
-        media.update({"status": "idle", "error": "", "requestId": "", "quote": None})
+        media.update({"status": "idle", "error": "", "requestId": "", "quote": None,
+                      "submittedPrompt": None})
         store_media(node, media)
         await self._publish()
 
@@ -475,6 +478,7 @@ class FalMediaController:
         code = str(output.get("status") or "")
         if code == "OK":
             update["status"] = "cancelled"
+            update["submittedPrompt"] = None
         elif code == "ALREADY_COMPLETED":
             update["status"] = "queued"  # refresh for the actual terminal result
         else:
