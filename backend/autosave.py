@@ -133,7 +133,7 @@ async def autosave_tick(
         # Avoid a noisy error notification every 30 seconds: neither a
         # manual Save nor an autosave may overwrite its original row.
         return
-    if not canvas_document.nodes and canvas_document.current_chat_id is None:
+    if not canvas_document.has_authored_content() and canvas_document.current_chat_id is None:
         # Mirrors saveChat's own "Nothing was added to the chat canvas yet"
         # guard - an empty, never-saved canvas has nothing worth protecting.
         return
