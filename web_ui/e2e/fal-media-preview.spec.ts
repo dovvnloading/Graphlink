@@ -15,6 +15,9 @@ async function expectPixel(image: Locator, rgba: number[]) {
 }
 
 test("cached Fal previews stay with their jobs as the gallery advances", async ({ page, request }) => {
+  // Keep the long Studio card (including its lazy-loaded gallery) inside the
+  // canvas viewport instead of relying on an offscreen React Flow node.
+  await page.setViewportSize({ width: 1600, height: 2200 });
   await gotoApp(page);
   const complete = async (color: string) => {
     const response = await request.post("/api/e2e/fal-media/complete/" + color);
@@ -25,22 +28,25 @@ test("cached Fal previews stay with their jobs as the gallery advances", async (
   // Do not use page.route: Playwright routing disables Chromium's HTTP cache.
   await complete("red");
   await expect(image("red")).toBeAttached();
+  await page.getByRole("button", { name: "Fit All" }).click();
   await expectPixel(image("red"), [255, 0, 0, 255]);
-  const redSrc = await image("red").getAttribute("src");
+  const redSrc = (await image("red").getAttribute("src")) ?? "";
+  expect(redSrc).toContain("/job/");
 
   await complete("blue");
   await expect(image("blue")).toBeAttached();
-  const blueSrc = await image("blue").getAttribute("src");
+  const blueSrc = (await image("blue").getAttribute("src")) ?? "";
+  expect(blueSrc).toContain("/job/");
   expect(blueSrc).not.toBe(redSrc);
   await expectPixel(image("blue"), [0, 0, 255, 255]);
-  await expect(image("red")).toHaveAttribute("src", redSrc!);
+  await expect(image("red")).toHaveAttribute("src", redSrc);
   await expectPixel(image("red"), [255, 0, 0, 255]);
 
   await complete("green");
   await expectPixel(image("green"), [0, 255, 0, 255]);
   await gallery.getByRole("button", { name: /Previous outputs/ }).click();
-  await expect(image("red")).toHaveAttribute("src", redSrc!);
-  await expect(image("blue")).toHaveAttribute("src", blueSrc!);
+  await expect(image("red")).toHaveAttribute("src", redSrc);
+  await expect(image("blue")).toHaveAttribute("src", blueSrc);
   await expectPixel(image("red"), [255, 0, 0, 255]);
   await expectPixel(image("blue"), [0, 0, 255, 255]);
 });
