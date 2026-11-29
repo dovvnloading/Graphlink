@@ -131,6 +131,9 @@ export function PluginPicker({ transport, store }: { transport: WsTransport; sto
   }
 
   function handleSearchKeyDown(event: KeyboardEvent<HTMLInputElement>) {
+    // Composition confirmation and candidate navigation belong to the IME,
+    // not to a plugin launch. Some WebViews report keyCode 229 instead.
+    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
       focusRow(event.key === "ArrowDown" ? 0 : visiblePlugins.length - 1);

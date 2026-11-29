@@ -1,4 +1,4 @@
-import { act, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { PluginPicker } from "./PluginPicker";
@@ -273,6 +273,48 @@ describe("PluginPicker", () => {
     expect(intents).toHaveLength(1);
     expect(intents[0]).toEqual(["app-plugins", "executePlugin", ["System Prompt", null, 0, 0]]);
     expect(screen.queryByRole("searchbox", { name: "Search plugins" })).toBeNull();
+  });
+
+  it("leaves composing search keys to the IME before a deliberate plugin launch", async () => {
+    const { user, intents, request } = setup();
+    await user.click(screen.getByText("open plugins"));
+    const input = screen.getByRole("searchbox", { name: "Search plugins" });
+    await user.type(input, "conversation");
+    fireEvent.keyDown(input, { key: "ArrowDown", isComposing: true });
+    fireEvent.keyDown(input, { key: "ArrowUp", isComposing: true });
+    fireEvent.keyDown(input, { key: "Enter", isComposing: true });
+    fireEvent.keyDown(input, { key: "Enter", keyCode: 229 });
+    expect(input).toHaveFocus();
+    expect(intents).toHaveLength(0);
+    expect(request).not.toHaveBeenCalled();
+    await user.keyboard("{Enter}");
+    expect(intents).toEqual([["app-plugins", "executePlugin", ["Conversation Node", null, 0, 0]]]);
+    expect(screen.queryByRole("searchbox")).toBeNull();
+  });
+
+  it.each(["Graph Runner", "Statistics"])("does not request %s during IME confirmation", async (name) => {
+    const { user, push, request, intents } = setup();
+    act(() => push({ ...snapshot, categories: [{
+      name: "Tools", description: "", plugins: [{
+        name, description: "Test tool",
+        ...(name === "Statistics" ? { scienceOperations: [{
+          id: "describe", title: "Describe samples", description: "Sample statistics", inputKinds: [],
+        }] } : {}),
+      }],
+    }] }));
+    request.mockResolvedValueOnce(name === "Graph Runner" ? { open_panel: "graph-runner" } : "n-17");
+    await user.click(screen.getByText("open plugins"));
+    const input = screen.getByRole("searchbox");
+    await user.type(input, name);
+    fireEvent.keyDown(input, { key: "Enter", isComposing: true });
+    fireEvent.keyDown(input, { key: "Enter", keyCode: 229 });
+    expect(request).not.toHaveBeenCalled();
+    expect(intents).toHaveLength(0);
+    expect(input).toHaveFocus();
+    await user.keyboard("{Enter}");
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(request).toHaveBeenCalledWith("app-plugins", "executePlugin", [name, null, 0, 0]);
+    expect(screen.queryByRole("searchbox")).toBeNull();
   });
 
   it("Enter from a nonempty search activates its highest-ranked match", async () => {
