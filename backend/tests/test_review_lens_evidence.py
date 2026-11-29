@@ -163,6 +163,119 @@ def test_spaces_and_quoted_paths_are_not_substring_matches():
     assert assess_model_location(index, "file.py", 1)[0] == "unverified"
 
 
+def _added_file_diff(header):
+    old_header = header.replace("b/", "a/", 1)
+    return "\n".join([
+        f"diff --git {old_header} {header}",
+        "new file mode 100644", "--- /dev/null", f"+++ {header}",
+        "@@ -0,0 +1 @@", "+sample",
+    ])
+
+
+@pytest.mark.parametrize("path,quoted", [
+    ("café.txt", r'"b/caf\303\251.txt"'),
+    ("測試.txt", r'"b/\346\270\254\350\251\246.txt"'),
+    ("emoji-😀.txt", r'"b/emoji-\360\237\230\200.txt"'),
+    ("café folder/測試.txt", r'"b/caf\303\251 folder/\346\270\254\350\251\246.txt"' + "\t"),
+    ("café.txt\u00a0", r'"b/caf\303\251.txt\302\240"'),
+])
+def test_git_quoted_utf8_matches_literal_path(path, quoted):
+    for header in (quoted, f"b/{path}"):
+        index = index_visible_diff(_added_file_diff(header))
+        assert list(index.lines) == [path]
+        assert assess_model_location(index, path, 1) == ("added", "sample")
+        assert assess_model_location(index, path.encode("utf-8").decode("latin-1"), 1) == ("unverified", "")
+
+
+@pytest.mark.parametrize("header,path", [
+    (r'"b/a \"quoted\" \\ caf\303\251.txt"' + "\t", 'a "quoted" \\ café.txt'),
+    (r'"b/café \"quoted\".txt"', 'café "quoted".txt'),
+    (r'"b/tab\tname.txt"', "tab\tname.txt"),
+    (r'"b/bell\a.txt"', "bell\a.txt"),
+    (r'"b/back\b.txt"', "back\b.txt"),
+    (r'"b/form\f.txt"', "form\f.txt"),
+    (r'"b/vertical\v.txt"', "vertical\v.txt"),
+    ("b/cafÃ©.txt", "cafÃ©.txt"),
+    ("b/space at end.txt \t", "space at end.txt "),
+])
+def test_git_path_escapes_and_literal_text(header, path):
+    index = index_visible_diff(_added_file_diff(header))
+    assert list(index.lines) == [path]
+    assert assess_model_location(index, path, 1) == ("added", "sample")
+
+
+@pytest.mark.parametrize("header", [
+    r'"b/\303.txt"', r'"b/\377.txt"', r'"b/\400.txt"', r'"b/\30.txt"',
+    r'"b/\308.txt"', r'"b/\x61.txt"', r'"b/\u0061.txt"', r'"b/\q.txt"',
+    r'"b/\000.txt"', r'"b/new\nline.txt"', r'"b/carriage\rreturn.txt"',
+    '"b/unclosed.txt', '"b/a.txt" "b/b.txt"', '"b/a"b.txt"',
+    '"b/a\\"', '"b/"', '"a/wrong-side.txt"',
+])
+def test_malformed_git_quoted_paths_cannot_anchor(header):
+    index = index_visible_diff(_added_file_diff(header))
+    assert not index.lines
+
+
+def test_quoted_unicode_rename_uses_only_the_new_path():
+    diff = "\n".join([
+        r'diff --git "a/caf\303\251.txt" "b/\346\270\254\350\251\246.txt"',
+        "similarity index 80%",
+        r'rename from "caf\303\251.txt"', r'rename to "\346\270\254\350\251\246.txt"',
+        r'--- "a/caf\303\251.txt"', r'+++ "b/\346\270\254\350\251\246.txt"',
+        "@@ -1 +1 @@", "-old", "+new",
+    ])
+    index = index_visible_diff(diff)
+    assert list(index.lines) == ["測試.txt"]
+    assert assess_model_location(index, "測試.txt", 1) == ("added", "new")
+    assert assess_model_location(index, "café.txt", 1) == ("unverified", "")
+
+
+@pytest.mark.parametrize("path,header", [
+    ("café.txt", r'"b/caf\303\251.txt"'),
+    ("測試.txt", r'"b/\346\270\254\350\251\246.txt"'),
+])
+def test_unicode_review_finding_retains_grade_and_live_anchor(monkeypatch, path, header):
+    reply = json.dumps(_parsed(review_findings=[_finding(path=path, line=1)]))
+    monkeypatch.setattr(api_provider, "chat", lambda **_: {"message": {"content": reply}})
+    result = ReviewLensAgent().get_response(_payload(
+        changed_files=1, additions=1, deletions=0,
+        files=[{"path": path}], diff_text=_added_file_diff(header),
+    ))
+    assert result["fallback"] is False
+    finding = result["review_findings"][0]
+    assert (finding["path"], finding["line"], finding["severity"]) == (path, 1, "high")
+    assert "Visible added line 1: sample" in finding["evidence"]
+    assert result["quality_score"] == 90
+    assert result["grading_withheld_reason"] == ""
+
+    # GitHub /files returns literal Unicode names. The live-comment guard must
+    # still require the same exact filename, added line, excerpt and head SHA.
+    from unittest.mock import Mock
+    from graphlink_plugins.gitlink.review_comments import ReviewCommentError, validate_live_anchor
+
+    client = Mock()
+    client.get_token.return_value = "test-token"
+    head = "a" * 40
+    client.request.side_effect = [
+        {"state": "open", "head": {"sha": head}},
+        [{"filename": path, "status": "added", "patch": "@@ -0,0 +1 @@\n+sample"}],
+    ]
+    assert validate_live_anchor(
+        client, repo="org/repo", number=12, path=finding["path"], line=finding["line"],
+        source="sample", expected_head=head,
+    ) == head
+
+    client.request.side_effect = [
+        {"state": "open", "head": {"sha": head}},
+        [{"filename": path, "status": "added", "patch": "@@ -0,0 +1 @@\n+sample"}],
+    ]
+    with pytest.raises(ReviewCommentError, match="no longer part"):
+        validate_live_anchor(
+            client, repo="org/repo", number=12, path=path.encode("utf-8").decode("latin-1"),
+            line=1, source="sample", expected_head=head,
+        )
+
+
 def test_a_plus_prefixed_source_line_cannot_forge_a_new_file_header():
     # A code line that starts with two plus signs serializes as '+++ b/foo'.
     # This is *inside* the hunk, not a new +++ b/foo metadata header.
