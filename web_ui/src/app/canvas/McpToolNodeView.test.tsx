@@ -91,6 +91,22 @@ describe("MCP Connect tool node", () => {
       bindings: { query: { sourceId: "source", output: "json", pointer: "/items/0/title" } },
     }], 120_000));
   });
+  it("reports a rejected Workflow dependency cycle without previewing or running the tool", async () => {
+    const { request, user } = setup(state, intent => {
+      if (intent === "getMcpToolSources") return [{ id: "workflow", title: "Downstream workflow", kind: "graph_runner.workflow", outputs: ["text"] }];
+      if (intent === "configureMcpTool") throw new WsRequestError("The MCP input bindings contain a dependency cycle.");
+    });
+    await waitFor(() => expect(request).toHaveBeenCalledWith("scene", "getMcpToolSources", ["target"]));
+    choose("Input for query", "Downstream workflow");
+    await user.click(screen.getByRole("button", { name: "Save inputs" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("dependency cycle");
+    expect(screen.getByRole("button", { name: "Input for query" })).toHaveTextContent("Downstream workflow");
+    expect(request).toHaveBeenCalledWith("scene", "configureMcpTool", ["target", {
+      serverId: "srv", toolName: "search", arguments: { limit: 2, mode: "brief" },
+      bindings: { query: { sourceId: "workflow", output: "text", pointer: "" } },
+    }], 120_000);
+    expect(request.mock.calls.some(([, intent]) => intent === "previewMcpTool" || intent === "runMcpTool")).toBe(false);
+  });
   it("rejects malformed inputs locally and invalidates a preview when edited", async () => {
     const { request, user } = setup();
     fireEvent.change(screen.getByRole("textbox", { name: "limit" }), { target: { value: "3.2" } });

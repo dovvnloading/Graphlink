@@ -27,6 +27,7 @@ from backend.domain.model import (
     SceneNode,
 )
 from backend.domain.node_access import is_node_of, require_node
+from backend.domain.typed_dependencies import assert_acyclic
 from backend.domain.node_states import ArtifactState, ChartState, DocumentState, HtmlState, ModelState, ModelTextBinding, NoteState
 
 if TYPE_CHECKING:
@@ -328,23 +329,8 @@ class ContentOps(SceneDocumentParts):
             raise SceneError("Disconnect the model input before connecting a text transform.")
 
         # Only data dependencies count. A structural edge can run either way.
-        from backend.workflow.canvas import contains_dependency
-        if contains_dependency(self, source_id, target_id):
-            raise SceneError("A text input cannot form a cycle.")
-        current_id = source_id
-        seen = {target_id}
-        while current_id:
-            if current_id in seen:
-                raise SceneError("A text input cannot form a cycle.")
-            seen.add(current_id)
-            state = self.nodes[current_id].state
-            if isinstance(state, NoteState):
-                current_id = (state.model_text_input.source_id if state.model_text_input is not None
-                              else state.text_input_source_id)
-            elif isinstance(state, ModelState):
-                current_id = state.model_binding.source_id
-            else:
-                current_id = ""
+        assert_acyclic(self, target_id, proposed_sources=(source_id,),
+                       cycle_message="A text input cannot form a cycle.", require_sources=True)
 
         if target.state.text_input_source_id != source_id or target.state.text_input_operation != operation:
             target.state.text_input_last_source_sha256 = ""
@@ -361,29 +347,8 @@ class ContentOps(SceneDocumentParts):
         self._text_output(source_id)
         if target.state.text_input_source_id or target.state.table_output is not None:
             raise SceneError("Disconnect the existing input before connecting a model.")
-        if source_id == target_id:
-            raise SceneError("A model connection cannot form a cycle.")
-
-        from backend.workflow.canvas import contains_dependency
-        if contains_dependency(self, source_id, target_id):
-            raise SceneError("A model connection cannot form a cycle.")
-
-        # Follow all supported note-to-note dependencies; legacy visual edges
-        # are deliberately ignored because they are not execution inputs.
-        current_id = source_id
-        seen = {target_id}
-        while current_id:
-            if current_id in seen:
-                raise SceneError("A model connection cannot form a cycle.")
-            seen.add(current_id)
-            state = self.nodes[current_id].state
-            if isinstance(state, NoteState):
-                current_id = (state.model_text_input.source_id if state.model_text_input is not None
-                              else state.text_input_source_id)
-            elif isinstance(state, ModelState):
-                current_id = state.model_binding.source_id
-            else:
-                current_id = ""
+        assert_acyclic(self, target_id, proposed_sources=(source_id,),
+                       cycle_message="A model connection cannot form a cycle.", require_sources=True)
 
         old = target.state.model_text_input
         if old is not None and (old.source_id, old.provider_name, old.model_id) == (source_id, provider, model_id):
@@ -417,28 +382,9 @@ class ContentOps(SceneDocumentParts):
             raise SceneError("Choose a Model node to configure.")
         validate_local_model_identity(provider, model_id)
         self._text_output(source_id)
-        # The shared typed traversal also follows reusable Workflow inputs,
-        # so Model -> Workflow -> Model is rejected before any change (#1090).
-        from backend.workflow.canvas import contains_dependency
-        if contains_dependency(self, source_id, target_id):
-            raise SceneError("A Model input cannot form a dependency cycle.")
-        current = source_id
-        seen = {target_id}
-        while current:
-            if current in seen:
-                raise SceneError("A Model input cannot form a dependency cycle.")
-            seen.add(current)
-            upstream = self.nodes.get(current)
-            if upstream is None:
-                raise SceneError("The Model input source no longer exists.")
-            state = upstream.state
-            if isinstance(state, ModelState):
-                current = state.model_binding.source_id
-            elif isinstance(state, NoteState):
-                current = (state.model_text_input.source_id if state.model_text_input is not None
-                           else state.text_input_source_id)
-            else:
-                current = ""
+        # Check all typed inputs before replacing the binding or its provenance.
+        assert_acyclic(self, target_id, proposed_sources=(source_id,),
+                       cycle_message="A Model input cannot form a dependency cycle.", require_sources=True)
         original = target.state.model_binding
         if (original.source_id, original.provider_name, original.model_id) == (source_id, provider, model_id):
             return
