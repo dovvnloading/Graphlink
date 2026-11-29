@@ -208,6 +208,13 @@ def _quote(label: str) -> str:
 
 
 def _length_text(value: float) -> str:
+    # Derived edges must obey the same per-edge bound as parsed Newick.
+    if not math.isfinite(value) or not 0.0 <= value <= _MAX_LENGTH:
+        raise ValueError(
+            f"Generated Newick branch length is outside the supported range (0 to {_MAX_LENGTH:g})."
+        )
+    if value == 0.0:
+        return "0"  # Canonicalize signed zero to the parser's nonnegative syntax.
     # Shortest binary64-roundtripping decimal; .15g loses branch-length digits.
     rendered = repr(value)
     return rendered[:-2] if rendered.endswith(".0") else rendered
