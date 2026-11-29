@@ -15,7 +15,8 @@ from typing import Any
 from uuid import uuid4
 
 from backend.domain.model import SceneError, SceneNode
-from backend.domain.node_states import ModelState, NoteState, PersistedPluginState, PluginStateSnapshot
+from backend.domain.node_states import PersistedPluginState, PluginStateSnapshot
+from backend.domain.typed_dependencies import assert_acyclic
 
 from .schema import canonical, check_schema, pointer, validate
 
@@ -131,42 +132,8 @@ def dependencies(document: Any, node: SceneNode) -> tuple[str, ...]:
     return tuple(dict.fromkeys(_binding_source(document, node, binding).id for binding in config["bindings"].values()))
 
 
-def _all_dependencies(document: Any, node: SceneNode) -> tuple[str, ...]:
-    from backend.domain.table_workflows import table_output
-
-    if configured(node):
-        return dependencies(document, node)
-    if isinstance(node.state, ModelState):
-        return (node.state.model_binding.source_id,)
-    if isinstance(node.state, NoteState):
-        if node.state.model_text_input is not None:
-            return (node.state.model_text_input.source_id,)
-        if node.state.text_input_source_id:
-            return (node.state.text_input_source_id,)
-    output = table_output(node)
-    return (output.source_id,) if output is not None else ()
-
-
 def _assert_acyclic(document: Any, node: SceneNode) -> None:
-    active: set[str] = set()
-    visited: set[str] = set()
-
-    def visit(current: SceneNode, depth: int) -> None:
-        if current.id in active:
-            raise SceneError("The MCP input bindings contain a dependency cycle.")
-        if current.id in visited:
-            return
-        if depth > 128:
-            raise SceneError("The MCP input chain exceeds the supported depth.")
-        active.add(current.id)
-        for source_id in _all_dependencies(document, current):
-            source = document.nodes.get(source_id)
-            if source is not None:
-                visit(source, depth + 1)
-        active.remove(current.id)
-        visited.add(current.id)
-
-    visit(node, 0)
+    assert_acyclic(document, node.id, cycle_message="The MCP input bindings contain a dependency cycle.", max_depth=128)
 
 
 def configure(document: Any, node: SceneNode, tool: dict, arguments: dict, bindings: dict) -> None:

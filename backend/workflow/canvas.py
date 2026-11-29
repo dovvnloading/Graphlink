@@ -5,7 +5,8 @@ import hashlib
 import json
 
 from backend.domain.model import SceneError
-from backend.domain.node_states import ModelState, NoteState, PluginStateSnapshot, PersistedPluginState
+from backend.domain.node_states import PluginStateSnapshot, PersistedPluginState
+from backend.domain.typed_dependencies import assert_acyclic
 from backend.workflow.contracts import (
     InputBinding, PortSpec, StepOutputSource, WorkflowInputSource, WorkflowOutput,
     WorkflowSpec, WorkflowStepSpec, freeze_config,
@@ -104,26 +105,6 @@ def dependencies(node):
     return tuple(dict.fromkeys(sources[key] for key in sorted(sources)))
 
 
-def contains_dependency(document, source_id, target_id):
-    pending, seen = [source_id], set()
-    while pending:
-        current = pending.pop()
-        if current == target_id:
-            return True
-        if current in seen or current not in document.nodes:
-            continue
-        seen.add(current)
-        node = document.nodes[current]
-        if node.kind == KIND:
-            pending.extend(dependencies(node))
-        elif isinstance(node.state, NoteState):
-            binding = node.state.model_text_input
-            pending.append(binding.source_id if binding else node.state.text_input_source_id)
-        elif isinstance(node.state, ModelState):
-            pending.append(node.state.model_binding.source_id)
-    return False
-
-
 def configuration_matches(current, expected) -> bool:
     """Compare editor configurations using typed JSON value equality.
 
@@ -154,8 +135,8 @@ def configure(document, node, inputs, parameters, sources):
         if not isinstance(source, str):
             raise ValueError("Choose a valid workflow source.")
         document._text_output(source)
-        if contains_dependency(document, source, node.id):
-            raise ValueError("A workflow connection cannot form a cycle.")
+    assert_acyclic(document, node.id, proposed_sources=tuple(sources.values()),
+                   cycle_message="A workflow connection cannot form a dependency cycle.")
     if len(canonical(inputs).encode()) > 1_000_000:
         raise ValueError("Workflow inputs are too large.")
     if not configuration_matches(old, {"inputs": inputs, "parameters": parameters, "sources": sources}):

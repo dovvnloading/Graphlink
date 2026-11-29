@@ -471,3 +471,138 @@ def test_acknowledged_barrier_survives_history_pressure_and_undo_to_older_output
         assert len(server.calls) == 15
 
     asyncio.run(scenario())
+
+
+
+def _workflow(document):
+    from backend.tests.test_workflow_library import example
+    from backend.workflow import canvas
+
+    return document.nodes[canvas.insert(document, example(), 1, 800, 0)]
+
+
+def _text_binding(source):
+    return {"query": {"sourceId": source.id, "output": "text", "pointer": ""}}
+
+
+@pytest.mark.parametrize("last", ["mcp", "workflow"])
+def test_mixed_mcp_workflow_cycle_rejected_in_either_configuration_order(last):
+    from backend.workflow import canvas
+
+    document = SceneDocument()
+    tool = node(document)
+    workflow = _workflow(document)
+    document.connect(workflow.id, tool.id)
+    if last == "mcp":
+        canvas.configure(document, workflow, {}, {}, {"input": tool.id})
+        target = tool
+        mutate = lambda: core.configure(document, tool, TOOL, {}, _text_binding(workflow))
+    else:
+        core.configure(document, tool, TOOL, {}, _text_binding(workflow))
+        target = workflow
+        mutate = lambda: canvas.configure(document, workflow, {}, {}, {"input": tool.id})
+    prior, title = target.state, target.title
+    log = list(document.command_log)
+    with pytest.raises(SceneError, match="cycle"):
+        document.record_command("testMixedCycle", "user", mutate, node_ids=(target.id,))
+    assert target.state is prior and target.title == title
+    assert list(document.command_log) == log
+    assert not document.graph_runs
+
+
+def test_longer_mixed_cycle_through_model_and_note_is_rejected():
+    from backend.workflow import canvas
+    from graphlink_task_config import LOCAL_PROVIDER_OLLAMA
+
+    document = SceneDocument()
+    tool = node(document)
+    model = document.add_model_node(tool.id, LOCAL_PROVIDER_OLLAMA, "qwen3:8b")
+    note = document.add_note(0, 0)
+    document.bind_note_text_input(model.id, note.id)
+    workflow = _workflow(document)
+    canvas.configure(document, workflow, {}, {}, {"input": note.id})
+    document.connect(workflow.id, tool.id)
+    prior = tool.state
+    with pytest.raises(SceneError, match="cycle"):
+        core.configure(document, tool, TOOL, {}, _text_binding(workflow))
+    assert tool.state is prior
+
+
+@pytest.mark.parametrize("last", ["text", "note_model", "model"])
+def test_note_and_model_editors_reject_cycles_through_mcp_and_workflow(last):
+    from backend.workflow import canvas
+    from graphlink_task_config import LOCAL_PROVIDER_OLLAMA
+
+    document = SceneDocument()
+    note = document.add_note(0, 0)
+    identity = (LOCAL_PROVIDER_OLLAMA, "qwen3:8b")
+    target = document.add_model_node(note.id, *identity) if last == "model" else note
+    workflow = _workflow(document)
+    canvas.configure(document, workflow, {}, {}, {"input": target.id})
+    tool = node(document, parent=workflow.id, arguments={}, bindings=_text_binding(workflow))
+    prior = copy.deepcopy(target.state)
+    with pytest.raises(SceneError, match="cycle"):
+        if last == "text":
+            document.bind_note_text_input(tool.id, target.id)
+        elif last == "note_model":
+            document.bind_note_model_input(tool.id, target.id, *identity)
+        else:
+            document.configure_model_node(target.id, tool.id, *identity)
+    assert target.state == prior
+
+
+def test_acyclic_mcp_workflow_composition_and_shared_ancestor_are_supported():
+    from backend.workflow import canvas
+
+    document = SceneDocument()
+    upstream = node(document)
+    complete(document, upstream, text="committed")
+    workflow = _workflow(document)
+    canvas.configure(document, workflow, {}, {}, {"input": upstream.id})
+    _, inputs, digest = canvas.prepare(document, workflow)
+    assert inputs == {"input": "committed"}
+    # A committed pure result, as stored by the workflow execution adapter.
+    data = canvas.data(workflow)
+    data.update(outputs={"output": {"kind": "text", "text": "committed"}}, lastInputHash=digest)
+    workflow.state = PluginStateSnapshot.from_data(data)
+    tool = {**TOOL, "inputSchema": {"type": "object", "required": ["query", "other"],
+                                     "properties": {"query": {"type": "string"}, "other": {"type": "string"}}}}
+    downstream = node(document, tool=tool, arguments={})
+    document.connect(workflow.id, downstream.id)
+    document.connect(upstream.id, downstream.id)
+    core.configure(document, downstream, tool, {}, {
+        **_text_binding(workflow), "other": {"sourceId": upstream.id, "output": "text", "pointer": ""},
+    })
+    assert core.prepare(document, downstream).arguments == {"query": "committed", "other": "committed"}
+    assert all(step["status"] != "blocked" for step in plan_graph_run(document, [downstream.id]))
+    # A visual edge alone does not introduce another typed dependency.
+    document.connect_unchecked(downstream.id, upstream.id)
+    assert core.prepare(document, downstream).arguments["query"] == "committed"
+
+
+def test_legacy_mixed_cycle_is_diagnosed_before_recursive_input_resolution():
+    from backend.workflow import canvas
+
+    document = SceneDocument()
+    tool = node(document)
+    workflow = _workflow(document)
+    document.connect(workflow.id, tool.id)
+    core.configure(document, tool, TOOL, {}, _text_binding(workflow))
+    # Simulate a pre-fix saved binding, bypassing the new mutation validator.
+    data = canvas.data(workflow)
+    data["sources"] = {"input": tool.id}
+    workflow.state = PluginStateSnapshot.from_data(data)
+    unrelated = node(document)
+    with pytest.raises(SceneError, match="cycle"):
+        core.prepare(document, tool)
+    with pytest.raises(SceneError, match="cycle"):
+        document.require_current_model_source(workflow.id, check_text_inputs=True)
+    steps = {step["nodeId"]: step for step in plan_graph_run(document, [])}
+    for target in (tool, workflow):
+        assert steps[target.id]["status"] == "blocked"
+        assert "cycle" in steps[target.id]["detail"]
+    assert steps[unrelated.id]["status"] == "ready"
+    assert not document.graph_runs
+    # Repair remains possible even though the old graph is invalid.
+    canvas.configure(document, workflow, {"input": "repaired"}, {}, {})
+    assert all(step["status"] != "blocked" for step in plan_graph_run(document, []))

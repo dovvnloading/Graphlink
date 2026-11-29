@@ -519,3 +519,46 @@ def test_discovery_errors_and_echoed_secrets_are_not_published(tmp_path, monkeyp
         assert "private-server-credential" not in json.dumps(latest)
 
     asyncio.run(scenario())
+
+
+
+def test_mixed_workflow_cycle_refused_by_intents_and_legacy_preview(tmp_path, monkeypatch):
+    from backend.domain.node_states import PluginStateSnapshot
+    from backend.tests.test_workflow_library import example
+    from backend.workflow import canvas
+
+    async def scenario():
+        settings, server = setup(tmp_path, monkeypatch)
+        doc, bus, scene = open_session(tmp_path / "graphs.db", settings)
+        tool_id = await add_tool(bus, scene)
+        tool = doc.nodes[tool_id]
+        workflow = doc.nodes[canvas.insert(doc, example(), 1, 800, 0)]
+        canvas.configure(doc, workflow, {}, {}, {"input": tool_id})
+        doc.connect(workflow.id, tool_id)
+        config = {"serverId": "test-server", "toolName": "echo", "arguments": {},
+                  "bindings": {"message": {"sourceId": workflow.id, "output": "text", "pointer": ""}}}
+        before, log = tool.state, list(doc.command_log)
+        with pytest.raises(IntentValidationError, match="cycle"):
+            await scene("configureMcpTool", tool_id, config)
+        assert tool.state == before and list(doc.command_log) == log
+
+        canvas.configure(doc, workflow, {"input": "literal"}, {}, {})
+        await scene("configureMcpTool", tool_id, config)
+        before, log = workflow.state, list(doc.command_log)
+        with pytest.raises(IntentValidationError, match="cycle"):
+            await scene("mutateWorkflowNode", "configure", {
+                "node_id": workflow.id, "expected_revision": "revision",
+                "inputs": {}, "parameters": {}, "sources": {"input": tool_id},
+            })
+        assert workflow.state == before and list(doc.command_log) == log
+
+        data = canvas.data(workflow)
+        data.update(inputs={}, sources={"input": tool_id})
+        workflow.state = PluginStateSnapshot.from_data(data)
+        status = await scene("getMcpToolStatus", tool_id)
+        assert not status["current"] and "cycle" in status["error"]
+        with pytest.raises(IntentValidationError, match="cycle"):
+            await scene("previewMcpTool", tool_id)
+        assert not server.calls and not doc.graph_runs
+
+    asyncio.run(scenario())
