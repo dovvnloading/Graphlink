@@ -269,6 +269,7 @@ def test_pca_center_loadings_scores_explained_variance_and_standardize():
     v = values("pca", observations=a, scaling="center")
     assert v["numerical_rank"] == 1
     assert unpack(v, "means") == pytest.approx([2., 4.])
+    assert unpack(v, "feature_standard_deviations") == pytest.approx([1., 2.])
     assert unpack(v, "explained_variance") == pytest.approx([5., 0.], abs=2e-13)
     assert unpack(v, "explained_variance_ratio") == pytest.approx([1., 0.], abs=2e-13)
     loadings, scores = unpack(v, "loadings"), unpack(v, "scores")
@@ -287,6 +288,85 @@ def test_pca_center_loadings_scores_explained_variance_and_standardize():
         run("pca", observations=[[0., 0.], [0., 0.]])
     with pytest.raises(ValueError, match="scaling"):
         run("pca", scaling="covariance")
+
+
+@pytest.mark.parametrize("multipliers,order", [
+    ((1e-9, 1e6), (0, 1)),
+    ((1e6, 1e-9), (0, 1)),
+    ((1e-200, 1e200), (0, 1)),
+    ((1e-200, 1e200), (1, 0)),
+])
+def test_standardized_pca_is_invariant_to_independent_feature_units(multipliers, order):
+    base = [[row[j] for j in order] for row in [[1., 1.], [2., 3.], [3., 2.]]]
+    scales = [multipliers[j] for j in order]
+    scaled = [[x*s for x, s in zip(row, scales)] for row in base]
+    expected = values("pca", observations=base, scaling="standardize")
+    actual = values("pca", observations=scaled, scaling="standardize")
+    assert actual["numerical_rank"] == expected["numerical_rank"] == 2
+    assert unpack(actual, "explained_variance") == pytest.approx([1.5, 0.5], rel=1e-12)
+    assert unpack(actual, "explained_variance_ratio") == pytest.approx([0.75, 0.25], rel=1e-12)
+    assert unpack(actual, "means") == pytest.approx([2*s for s in scales], rel=1e-12, abs=0)
+    assert unpack(actual, "feature_standard_deviations") == pytest.approx(scales, rel=1e-12, abs=0)
+    # A component's sign is arbitrary, but its score and loading must flip together.
+    for actual_axis, expected_axis, actual_score, expected_score in zip(
+        transpose(unpack(actual, "loadings")), transpose(unpack(expected, "loadings")),
+        transpose(unpack(actual, "scores")), transpose(unpack(expected, "scores")),
+    ):
+        sign = 1 if dot(actual_axis, expected_axis) >= 0 else -1
+        assert actual_axis == pytest.approx([sign*x for x in expected_axis], abs=1e-12)
+        assert actual_score == pytest.approx([sign*x for x in expected_score], abs=1e-12)
+    reconstructed = multiply(unpack(actual, "scores"), transpose(unpack(actual, "loadings")))
+    for row, original in zip(reconstructed, base):
+        assert row == pytest.approx([x-2 for x in original], abs=1e-12)
+    covariance = multiply(transpose(reconstructed), reconstructed)
+    for row, expected_row in zip(covariance, [[2., 1.], [1., 2.]]):
+        assert [x/2 for x in row] == pytest.approx([x/2 for x in expected_row], abs=1e-12)
+
+
+@pytest.mark.parametrize("base,rank", [
+    ([[1., 2., 3.], [2., 4., 1.], [4., 1., 2.], [5., 3., 7.], [3., 5., 4.]], 3),
+    ([[1., 2., 3.], [2., 4., 6.], [3., 6., 9.], [4., 8., 12.]], 1),
+])
+def test_standardized_pca_preserves_multifeature_spectrum_and_reconstruction(base, rank):
+    scales = [1e-150, 1e150, 1e-20]
+    expected = values("pca", observations=base, scaling="standardize")
+    actual = values("pca", observations=[[x*s for x, s in zip(row, scales)] for row in base],
+                    scaling="standardize")
+    assert actual["numerical_rank"] == expected["numerical_rank"] == rank
+    for key in ("explained_variance", "explained_variance_ratio"):
+        assert unpack(actual, key) == pytest.approx(unpack(expected, key), abs=1e-12)
+    assert math.fsum(unpack(actual, "explained_variance")) == pytest.approx(3.)
+    means = [math.fsum(col)/len(col) for col in zip(*base)]
+    deviations = [math.sqrt(math.fsum((x-mean)**2 for x in col)/(len(col)-1))
+                  for col, mean in zip(zip(*base), means)]
+    assert unpack(actual, "means") == pytest.approx([x*s for x, s in zip(means, scales)], rel=1e-12, abs=0)
+    assert unpack(actual, "feature_standard_deviations") == pytest.approx(
+        [x*s for x, s in zip(deviations, scales)], rel=1e-12, abs=0)
+    reconstructed = multiply(unpack(actual, "scores"), transpose(unpack(actual, "loadings")))
+    for row, original in zip(reconstructed, base):
+        assert row == pytest.approx([(x-mean)/sd for x, mean, sd in zip(original, means, deviations)], abs=1e-12)
+    assert actual["relative_reconstruction_residual"] < 1e-12
+    assert actual["max_orthogonality_error"] < 1e-12
+
+
+@pytest.mark.parametrize("observations", [
+    [[1e-200, 1e200], [1e-200, 2e200]],
+    [[0., 1e200], [0., 2e200]],
+    [[1e-200, 1e200], [math.nextafter(1e-200, math.inf), 2e200]],
+    [[0., 0.], [0., 0.]],
+])
+def test_standardized_pca_still_refuses_constant_or_numerically_constant_features(observations):
+    with pytest.raises(ValueError, match="constant"):
+        run("pca", observations=observations, scaling="standardize")
+
+
+@pytest.mark.parametrize("observations,error", [
+    ([[-1.4e308], [1.4e308]], "PCA standard deviation.*finite"),
+    ([[0.], [0.], [0.], [0.], [math.ulp(0.)]], "PCA standard deviation underflows"),
+])
+def test_standardized_pca_refuses_unrepresentable_feature_deviation(observations, error):
+    with pytest.raises(ValueError, match=error):
+        run("pca", observations=observations, scaling="standardize")
 
 
 def test_malformed_inputs_finite_bounds_and_32_column_limit():
