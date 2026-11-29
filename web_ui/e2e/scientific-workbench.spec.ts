@@ -195,15 +195,23 @@ test("legacy chart wheel anchors use the actual scaled canvas geometry", async (
   const group = svg.locator(":scope > g").first();
   for (const scale of ["below", "at", "above"] as const) {
     await setChartCanvasScale(page, svg, scale);
+    // Activate the chart via its focus contract first. React Flow owns wheel
+    // events outside the active chart, and its native listener can consume
+    // Ctrl+wheel before React's delegated chart handler sees the event.
+    await svg.focus();
+    await expect(svg).toBeFocused();
+    await expect(svg).toHaveClass(/\bnowheel\b/);
     const anchor = await svg.evaluate(node => {
       const root = node as SVGSVGElement;
       const x = root.width.baseVal.value / 3;
       const y = root.height.baseVal.value / 3;
-      const screen = new DOMPoint(x, y).matrixTransform(root.getScreenCTM()!);
-      return { x, y, clientX: screen.x, clientY: screen.y };
+      const matrix = root.getScreenCTM()!;
+      const screen = new DOMPoint(x, y).matrixTransform(matrix);
+      const canvasTransform = [matrix.a, matrix.b, matrix.c, matrix.d, matrix.e, matrix.f];
+      return { x, y, clientX: screen.x, clientY: screen.y, canvasTransform };
     });
     await svg.dispatchEvent("wheel", {
-      clientX: anchor.clientX, clientY: anchor.clientY, deltaY: -100, ctrlKey: true,
+      clientX: anchor.clientX, clientY: anchor.clientY, deltaY: -100,
     });
     await expect.poll(async () => {
       const transform = (await group.getAttribute("transform"))!;
@@ -215,6 +223,11 @@ test("legacy chart wheel anchors use the actual scaled canvas geometry", async (
     // sub-pixel local anchor error, not a percentage of the data range.
     expect(Math.abs(x + z * anchor.x - anchor.x)).toBeLessThan(0.5);
     expect(Math.abs(y + z * anchor.y - anchor.y)).toBeLessThan(0.5);
+    // The chart, not the outer React Flow viewport, must own this gesture.
+    expect(await svg.evaluate(node => {
+      const matrix = (node as SVGSVGElement).getScreenCTM()!;
+      return [matrix.a, matrix.b, matrix.c, matrix.d, matrix.e, matrix.f];
+    })).toEqual(anchor.canvasTransform);
     await chart.getByRole("button", { name: "Reset zoom", exact: true }).dispatchEvent("click");
     await expect(group).toHaveAttribute("transform", "translate(0 0) scale(1)");
   }
