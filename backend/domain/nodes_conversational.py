@@ -160,7 +160,7 @@ class ConversationalOps(SceneDocumentParts):
             return
         self.sync_chat_version(node_id)
         version = node.state.versions[index]
-        self._swap_version_artifacts(node, node.state.artifacts, version.artifacts)
+        outgoing_artifacts = node.state.artifacts
         node.state.version_index = index
         node.content = version.content
         node.state.provider = version.provider_name
@@ -176,6 +176,9 @@ class ConversationalOps(SceneDocumentParts):
         node.state.reply_knowledge_enabled = version.knowledge_enabled
         node.state.model_content = version.model_content
         node.state.artifacts = copy.deepcopy(version.artifacts)
+        # Newly attached cards capture the incoming version's context, not
+        # the outgoing version's model-visible answer.
+        self._swap_version_artifacts(node, outgoing_artifacts, version.artifacts)
         # A scientific source card is only valid for its original snapshot.
         node.state.science_reference = None
 

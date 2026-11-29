@@ -112,3 +112,54 @@ def test_plain_replies_store_nothing_extra():
         await _send(bus, dispatcher, "hello", "Just prose.", [])
         assert _reply(document).state.model_content is None
     asyncio.run(run())
+
+
+def test_code_only_regeneration_updates_downstream_badge_through_undo_and_reload():
+    from backend.domain.staleness import scene_staleness
+
+    async def run():
+        bus, document, _recorder, dispatcher = make_bus_with_dispatcher()
+        seen = []
+        await _send(bus, dispatcher, "write", MIXED, seen)
+        first = _reply(document)
+        first_id = first.id
+        prose = first.content
+        assert all(n.id not in scene_staleness(document)
+                   for n in document.nodes.values() if n.kind == "code")
+        await _send(bus, dispatcher, "what is returned?", "41", seen)
+        downstream_id = next(
+            n.id for n in document.nodes.values()
+            if n.kind == "chat" and not n.state.is_user and n.id != first_id
+        )
+        assert _assistant_turns(seen[-1]) == [MIXED]
+        assert downstream_id not in scene_staleness(document)
+        second = MIXED.replace("return 41", "return 42")
+        with _provider(second, seen):
+            await bus.dispatch_intent("scene", "regenerateResponse", [first_id])
+            await next(iter(chat_slots(dispatcher).values()))["task"]
+        assert document.nodes[first_id].content == prose
+        assert scene_staleness(document)[downstream_id] == "out_of_date"
+        assert all(n.id not in scene_staleness(document)
+                   for n in document.nodes.values() if n.kind == "code")
+
+        await bus.dispatch_intent("scene", "setChatVersion", [first_id, 0])
+        assert downstream_id not in scene_staleness(document)
+        assert all(n.id not in scene_staleness(document)
+                   for n in document.nodes.values() if n.kind == "code")
+        document.undo()
+        assert scene_staleness(document)[downstream_id] == "out_of_date"
+        document.redo()
+        assert downstream_id not in scene_staleness(document)
+
+        raw = build_chat_data(document)
+        reopened = SceneDocument()
+        restore_chat_into_document(reopened, {"data": raw}, raw.get("notes_data", []), raw.get("pins_data", []))
+        restored = next(n for n in reopened.nodes.values() if n.kind == "chat" and n.content == "41")
+        restored_first = _reply(reopened)
+        assert restored.state.reply_history_fingerprint.startswith("v2:")
+        assert restored.id not in scene_staleness(reopened)
+        reopened.set_chat_version(restored_first.id, 1)
+        assert scene_staleness(reopened)[restored.id] == "out_of_date"
+        reopened.set_chat_version(restored_first.id, 0)
+        assert restored.id not in scene_staleness(reopened)
+    asyncio.run(run())

@@ -1,8 +1,12 @@
 """Generation-context fingerprints and publish-time downstream staleness.
 
-Only replies with an explicitly captured v1 fingerprint can be out of date.
-Legacy saves have no fingerprint, so editing or reloading them never invents
-staleness. Both the full snapshot and dirty-patch path compute this once per
+Only replies with an explicitly captured fingerprint can be out of date.
+V2 includes the selected model-visible assistant text, including fenced code.
+V1 proofs are compared against the corrected history with their original
+digest domain: unchanged prose-only histories keep their hashes, while a
+selected answer whose omitted code changes the digest is conservatively
+stale. We cannot recover omitted historical code from a v1 digest and never
+re-stamp a saved proof. Pre-feature saves with no proof remain unbadged. Both the full snapshot and dirty-patch path compute this once per
 publish using a linear parent-map/lineage traversal, not one graph walk per
 node. Secondary, reference and association edges do not change ancestry.
 """
@@ -14,6 +18,7 @@ import json
 from collections.abc import Iterable
 from typing import TYPE_CHECKING, Any
 
+from backend.domain.node_access import model_message_content
 from backend.domain.node_states import ChatState
 from backend.domain.structure import is_structural_edge
 
@@ -35,12 +40,9 @@ def _bytes_as_json(value: Any) -> dict[str, str]:
 def _message_input(node) -> bytes:
     """Only model-visible content and branch settings, never layout or IDs."""
     if isinstance(node.state, ChatState):
-        # chat_branch_history also falls back to the text mirror when the
-        # parts list is empty; the fingerprint must follow that exact input.
-        # The selected ChatVersion is projected into node.content/parts by
-        # set_chat_version. Never hash state.versions or version_index: past
-        # alternatives do not belong to the model-visible current history.
-        content = node.state.content_parts or node.content
+        # Hash only the selected model-visible projection, not saved
+        # alternatives, version indices, or editable generated Code cards.
+        content = model_message_content(node)
         fields = (
             "user" if node.state.is_user else "assistant", content,
             node.state.override_provider, node.state.override_model_id, node.state.use_knowledge,
@@ -70,9 +72,13 @@ def _parents(document: SceneDocument) -> dict[str, str]:
     return chosen
 
 
-def _reply_digest(history_digest: bytes, provider: str | None, model: str | None, knowledge: bool | None) -> str:
+def _reply_digest(
+    history_digest: bytes, provider: str | None, model: str | None, knowledge: bool | None,
+    *, version: str = "v2",
+) -> str:
     route = json.dumps((provider or "", model or "", knowledge), separators=(",", ":")).encode("utf-8")
-    return "v1:" + hashlib.sha256(b"graphlink/reply/v1\0" + history_digest + route).hexdigest()
+    domain = b"graphlink/reply/v1\0" if version == "v1" else b"graphlink/reply/v2\0"
+    return version + ":" + hashlib.sha256(domain + history_digest + route).hexdigest()
 
 
 def _immutable_message_signature(node) -> tuple[Any, ...] | None:
@@ -99,7 +105,10 @@ def _immutable_message_signature(node) -> tuple[Any, ...] | None:
         )
         if any(type(value) not in (str, bool, type(None)) for value in settings):
             return None
-        return (True, node.content, *settings)
+        content = model_message_content(node)
+        if type(content) is not str:
+            return None
+        return (True, content, *settings)
     return (False, node.content)
 
 
@@ -145,8 +154,10 @@ def _lineage(
                 isinstance(node.state, ChatState) and not node.state.is_user
                 and node.state.reply_history_fingerprint
             ):
+                version = "v1" if node.state.reply_history_fingerprint.startswith("v1:") else "v2"
                 expected = _reply_digest(
                     prior, node.state.provider, node.state.model, node.state.reply_knowledge_enabled,
+                    version=version,
                 )
                 if expected != node.state.reply_history_fingerprint:
                     statuses[item] = "out_of_date"
@@ -164,7 +175,7 @@ def _lineage(
                 if (
                     node.kind != "thinking"
                     and baseline is not None and item in parents
-                    and baseline != "v1:" + prior.hex()
+                    and baseline not in ("v1:" + prior.hex(), "v2:" + prior.hex())
                 ):
                     upstream_changed = True
                 # Thinking is passive content belonging to a reply. A
@@ -277,4 +288,4 @@ def capture_nonchat_context(document: SceneDocument, node_id: str) -> None:
     digest = _ROOT
     for ancestor_id in reversed(path):
         digest = hashlib.sha256(digest + _message_input(document.nodes[ancestor_id])).digest()
-    document.nonchat_upstream_fingerprints[node_id] = "v1:" + digest.hex()
+    document.nonchat_upstream_fingerprints[node_id] = "v2:" + digest.hex()

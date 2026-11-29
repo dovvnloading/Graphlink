@@ -444,7 +444,7 @@ def _position(payload: dict[str, Any]) -> tuple[float, float]:
 
 def _valid_reply_fingerprint(value: Any) -> str | None:
     """Reject malformed saved proofs without inventing legacy staleness."""
-    if (isinstance(value, str) and len(value) == 67 and value.startswith("v1:")
+    if (isinstance(value, str) and len(value) == 67 and value.startswith(("v1:", "v2:"))
             and all(ch in "0123456789abcdef" for ch in value[3:])):
         return value
     return None
@@ -2529,7 +2529,7 @@ def _restore_chat_into_document(
         for saved_id, value in saved_baselines.items():
             if not isinstance(saved_id, str) or not isinstance(value, str):
                 continue
-            if (len(value) != 67 or not value.startswith("v1:")
+            if (len(value) != 67 or not value.startswith(("v1:", "v2:"))
                     or any(ch not in "0123456789abcdef" for ch in value[3:])):
                 continue
             new_id = by_payload_id.get(saved_id)
