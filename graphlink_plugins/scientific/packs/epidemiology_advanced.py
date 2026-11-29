@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import math
 from collections import Counter
+from fractions import Fraction
 
 from graphlink_plugins.scientific.core import Citation, Field, Operation
 from graphlink_plugins.scientific.packs.fitting import _gamma_q
@@ -230,6 +231,8 @@ def multi_group_kaplan_meier(data):
     survival = [1.0]*k
     greenwood = [0.0]*k
     median = ["not reached"]*k
+    # Keep the first half-survival crossing exact, independent of curve rounding.
+    exact_survival = [Fraction(1)] * k
     observed, expected = [0.0]*k, [0.0]*k
     covariance = [[0.0]*k for _ in ids]
     curves = [{"label": f"Group {code}", "times": [0.0],
@@ -255,8 +258,10 @@ def multi_group_kaplan_meier(data):
                 survival[g] *= survivors / at_risk[g]
                 if survivors:
                     greenwood[g] += deaths[g] / (at_risk[g] * survivors)
-                if median[g] == "not reached" and survival[g] <= .5:
-                    median[g] = t
+                if median[g] == "not reached":
+                    exact_survival[g] *= Fraction(survivors, at_risk[g])
+                    if exact_survival[g] <= Fraction(1, 2):
+                        median[g] = t
             if deaths[g] or censored[g]:
                 curves[g]["times"].append(t)
                 curves[g]["survival"].append(survival[g])
