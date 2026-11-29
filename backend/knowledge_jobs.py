@@ -19,7 +19,9 @@ from uuid import uuid4
 from backend.attachments import AttachmentError, MAX_DOCUMENT_TEXT_CHARS
 from backend.events import SessionBus
 from backend.knowledge_chunking import chunk_text
-from backend.knowledge_ingest import IngestError, extract_text, is_supported_knowledge_file, snapshot_knowledge_file
+from backend.knowledge_ingest import (
+    IngestError, extract_text, file_extractor_version, is_supported_knowledge_file, snapshot_knowledge_file,
+)
 from backend.knowledge_store import (
     _connect, get_or_create_workspace_collection, known_watched_files, reconcile_watched_files,
     set_watched_folder_sync_result, track_watched_file, upsert_file_with_chunks,
@@ -361,9 +363,12 @@ class KnowledgeIngestManager:
                         raise IngestError("File changed since the import was scanned; retry the import.")
                     if before.st_size > MAX_FILE_BYTES:
                         raise IngestError("File exceeds the 25 MiB limit.")
-                    if watch_id is not None and known.get(str(actual)) == (before.st_size, before.st_mtime_ns):
-                        # No parser work for unchanged watched files. The cache is
-                        # trusted only while its file_sources mapping still exists.
+                    extractor_version = file_extractor_version(actual)
+                    stamp = (before.st_size, before.st_mtime_ns, extractor_version)
+                    if watch_id is not None and known.get(str(actual)) == stamp:
+                        # Reuse only a current-extractor stamp whose source is
+                        # still indexed. Legacy HTML must be parsed again even
+                        # if neither its size nor its modification time changed.
                         job.increment(unchanged=1)
                     else:
                         # Parse an immutable, private snapshot opened without
@@ -391,6 +396,7 @@ class KnowledgeIngestManager:
                             track_watched_file(
                                 self._db_path, watch_id, str(actual),
                                 size_bytes=before.st_size, mtime_ns=before.st_mtime_ns,
+                                extractor_version=extractor_version,
                             )
                         key = {
                             "added": "added", "updated": "updated", "duplicate": "duplicates",

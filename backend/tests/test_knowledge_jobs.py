@@ -101,6 +101,43 @@ def test_file_source_aliases_and_replacements_are_atomic(tmp_path):
         assert conn.execute("SELECT COUNT(*) FROM file_sources").fetchone()[0] == 2
 
 
+def test_html_table_values_drive_deduplication_updates_and_citations(tmp_path):
+    db = tmp_path / "knowledge.db"
+    first, second, duplicate = (tmp_path / name for name in ("first.html", "second.htm", "copy.html"))
+    markup = (
+        "<main><p>Calibration results</p><table><tr>"
+        "<th>Calibration code</th><td>{}</td></tr></table></main>"
+    )
+    first.write_text(markup.format("ALPHA731"), encoding="utf-8")
+    second.write_text(markup.format("BRAVO842"), encoding="utf-8")
+    duplicate.write_bytes(second.read_bytes())
+    a, b, c = (_import(db, path) for path in (first, second, duplicate))
+    assert (a.action, b.action, c.action) == ("added", "added", "duplicate")
+    assert a.document_id != b.document_id == c.document_id
+    assert _import(db, first).action == "unchanged"
+
+    def assert_cited(code, path, document_id):
+        hits = knowledge_store.search_chunks(db, code)
+        assert len(hits) == 1
+        hit = hits[0]
+        assert hit["document_id"] == document_id
+        assert hit["source_uri"] == str(path.resolve())
+        assert f"Calibration code | {code}" in hit["text"]
+        metadata = knowledge_store.provenance_for_hits(db, hits)[hit["chunk_id"]]
+        assert metadata["source_file"] == path.name
+        assert metadata["citation_id"].startswith("kb:")
+
+    assert_cited("ALPHA731", first, a.document_id)
+    assert_cited("BRAVO842", second, b.document_id)
+    first.write_text(markup.format("CHARLIE"), encoding="utf-8")
+    updated = _import(db, first)
+    assert updated.action == "updated"
+    assert not knowledge_store.search_chunks(db, "ALPHA731")
+    assert_cited("CHARLIE", first, updated.document_id)
+    assert_cited("BRAVO842", second, b.document_id)
+    assert len(knowledge_store.list_documents(db)) == 2
+
+
 def test_changes_are_scoped_to_workspace_collection(tmp_path):
     db = tmp_path / "knowledge.db"
     file = tmp_path / "notes.md"

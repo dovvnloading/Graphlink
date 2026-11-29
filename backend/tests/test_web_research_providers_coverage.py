@@ -559,6 +559,16 @@ class TestBeautifulSoupContentExtractorHtml:
         assert doc.truncated is False
 
 
+    def test_shared_html_extractor_keeps_table_caption_and_excludes_hidden_text(self, limits, token):
+        html = (
+            b"<p>Report<!-- private comment --></p><table><caption>Measurements</caption>"
+            b"<tr><th>Temperature</th><td>42<script>hidden()</script></td></tr></table>"
+            b"<p>After</p>"
+        )
+        doc = BeautifulSoupContentExtractor().extract(_payload(body=html), limits=limits, token=token)
+        assert doc.text.splitlines() == ["Report", "Measurements", "Temperature | 42", "After"]
+        assert doc.sections == tuple(doc.text.splitlines())
+
     def test_falls_back_to_the_hostname_when_there_is_no_title_tag(self, limits, token):
         html = b"<html><body><p>No title here.</p></body></html>"
         extractor = BeautifulSoupContentExtractor()

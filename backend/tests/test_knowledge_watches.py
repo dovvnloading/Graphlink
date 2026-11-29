@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import sqlite3
+from contextlib import closing
 
 import pytest
 
 from backend import knowledge_jobs, knowledge_store, knowledge_watches, native_dialogs
 from backend.api import intents_knowledge
 from backend.knowledge_ingest import IngestError
+from backend.knowledge_chunking import chunk_text
 from backend.knowledge_watches import WatchedFolderService
 from backend.tests.test_canvas import make_bus
 
@@ -108,6 +111,136 @@ def test_watch_sync_add_update_remove_and_errors_preserve_the_old_index(tmp_path
             row = await _finished(service, 11, folder_id, job_id)
             assert row["lastError"] == ""
             assert len(knowledge_store.search_chunks(db, "temporarilyunreadablephrase", collection_id=collection)) == 1
+        finally:
+            await service.stop()
+
+    asyncio.run(scenario())
+
+
+def test_watch_updates_table_only_change_with_identical_file_size(tmp_path):
+    db = tmp_path / "knowledge.db"
+    folder = tmp_path / "reports"
+    folder.mkdir()
+    file = folder / "report.html"
+    markup = "<p>Calibration results</p><table><tr><th>Code</th><td>{}</td></tr></table>"
+    file.write_text(markup.format("ALPHA731"), encoding="utf-8")
+
+    async def scenario():
+        service = WatchedFolderService(db)
+        try:
+            added = await service.add(11, str(folder))
+            folder_id = added["folder"]["id"]
+            await _finished(service, 11, folder_id, added["job"]["jobId"])
+            collection = knowledge_store.get_or_create_workspace_collection(db, 11)
+            assert len(knowledge_store.search_chunks(db, "ALPHA731", collection_id=collection)) == 1
+
+            before = file.stat()
+            file.write_text(markup.format("BRAVO842"), encoding="utf-8")
+            # Force a different mtime even on a coarse-resolution filesystem.
+            os.utime(file, ns=(before.st_atime_ns, before.st_mtime_ns + 2_000_000_000))
+            assert file.stat().st_size == before.st_size
+            assert file.stat().st_mtime_ns != before.st_mtime_ns
+            job = (await service.sync(11, folder_id))["jobs"][0]
+            await _finished(service, 11, folder_id, job["jobId"])
+            stats = service._managers[folder_id].snapshot()["jobs"][-1]
+            assert stats["updated"] == 1 and stats["failedFiles"] == 0
+            assert not knowledge_store.search_chunks(db, "ALPHA731", collection_id=collection)
+            hits = knowledge_store.search_chunks(db, "BRAVO842", collection_id=collection)
+            assert len(hits) == 1
+            assert hits[0]["source_uri"] == str(file.resolve())
+            assert "Code | BRAVO842" in hits[0]["text"]
+
+            job = (await service.sync(11, folder_id))["jobs"][0]
+            await _finished(service, 11, folder_id, job["jobId"])
+            assert service._managers[folder_id].snapshot()["jobs"][-1]["unchanged"] == 1
+        finally:
+            await service.stop()
+
+    asyncio.run(scenario())
+
+
+def test_watch_upgrade_reextracts_legacy_html_without_losing_other_sources(tmp_path, monkeypatch):
+    db = tmp_path / "knowledge.db"
+    folder = tmp_path / "reports"
+    folder.mkdir()
+    first = folder / "a.html"
+    second = folder / "b.HTM"
+    plain = folder / "notes.txt"
+    markup = "<p>Calibration results</p><table><tr><th>Code</th><td>{}</td></tr></table>"
+    first.write_text(markup.format("ALPHA731"), encoding="utf-8")
+    second.write_text(markup.format("BRAVO842"), encoding="utf-8")
+    plain.write_text("unrelatedorchidphrase", encoding="utf-8")
+
+    # Populate a real pre-upgrade schema with the old extractor's output
+    # and metadata-identical stamps, including a falsely deduplicated alias.
+    with monkeypatch.context() as legacy:
+        legacy.setattr(knowledge_store, "KNOWLEDGE_DB_SCHEMA_VERSION", 10)
+        legacy.setattr(knowledge_store, "_MIGRATIONS", {
+            version: migrate for version, migrate in knowledge_store._MIGRATIONS.items() if version <= 10
+        })
+        watch = knowledge_store.add_watched_folder(db, 11, str(folder))
+        folder_id = watch["id"]
+        collection = knowledge_store.get_or_create_workspace_collection(db, 11)
+        for file, text, mime in (
+            (first, "Calibration results", "text/html"),
+            (second, "Calibration results", "text/html"),
+            (plain, "unrelatedorchidphrase", "text/plain"),
+        ):
+            stat = file.stat()
+            outcome = knowledge_store.upsert_file_with_chunks(
+                db, source_uri=str(file.resolve()), title=file.name, mime=mime,
+                text=text, chunks=chunk_text(text), collection_id=collection,
+            )
+            if file == first:
+                old_id = outcome.document_id
+            elif file == second:
+                assert outcome.action == "duplicate" and outcome.document_id == old_id
+            else:
+                plain_id = outcome.document_id
+            with closing(sqlite3.connect(db)) as conn, conn:
+                conn.execute(
+                    "INSERT INTO watched_folder_files (folder_id, source_uri, size_bytes, mtime_ns) "
+                    "VALUES (?, ?, ?, ?)",
+                    (folder_id, str(file.resolve()), stat.st_size, stat.st_mtime_ns),
+                )
+
+    # The next normal sync migrates the cache and runs the standard upsert.
+    # Record parser calls to prove non-HTML stamps still take the fast path.
+    parsed = []
+    real_extract = knowledge_jobs.extract_text
+
+    def record_extract(path):
+        parsed.append(path.name)
+        return real_extract(path)
+
+    monkeypatch.setattr(knowledge_jobs, "extract_text", record_extract)
+
+    async def scenario():
+        service = WatchedFolderService(db)
+        try:
+            job = (await service.sync(11, folder_id))["jobs"][0]
+            await _finished(service, 11, folder_id, job["jobId"])
+            stats = service._managers[folder_id].snapshot()["jobs"][-1]
+            assert stats["updated"] == 2 and stats["unchanged"] == 1
+            assert stats["failedFiles"] == 0
+            assert sorted(parsed) == [first.name, second.name]
+            assert knowledge_store.get_document(db, old_id) is None
+            assert knowledge_store.get_document(db, plain_id) is not None
+            for code, path in (("ALPHA731", first), ("BRAVO842", second)):
+                hits = knowledge_store.search_chunks(db, code, collection_id=collection)
+                assert len(hits) == 1
+                assert hits[0]["source_uri"] == str(path.resolve())
+            with closing(sqlite3.connect(db)) as conn:
+                assert conn.execute("PRAGMA user_version").fetchone()[0] == 11
+                assert conn.execute(
+                    "SELECT COUNT(*) FROM watched_folder_files WHERE folder_id = ?", (folder_id,),
+                ).fetchone()[0] == 3
+
+            parsed.clear()
+            job = (await service.sync(11, folder_id))["jobs"][0]
+            await _finished(service, 11, folder_id, job["jobId"])
+            assert service._managers[folder_id].snapshot()["jobs"][-1]["unchanged"] == 3
+            assert parsed == []
         finally:
             await service.stop()
 
