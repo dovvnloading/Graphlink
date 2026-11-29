@@ -178,8 +178,10 @@ describe("queueable intent classification (ADR-003 stage 3.6)", () => {
     // Per-model Ollama metadata inspection and its idempotent setter.
     // Model Check and cancellation are session-only: neither can be replayed after reconnect.
     // Pricing writes are tracked requests, never queued fire-and-forget intents.
-    // They do not change the pinned 56 queueable-classification call sites.
-    expect(sites).toHaveLength(56);
+    // Provider save also moved from fireIntent to a result-bearing request.
+    // The separate request-only assertion below retains its non-replay guard;
+    // all other 55 fireIntent sites remain pinned.
+    expect(sites).toHaveLength(55);
     const pricingSource = readFileSync(join(APP_SRC, "chrome", "ModelPricingSettings.tsx"), "utf-8");
     expect(pricingSource).toContain('transport.request("app-settings", "setPricingOverrides"');
     expect(pricingSource).not.toContain('fireIntent("app-settings", "setPricingOverrides"');
