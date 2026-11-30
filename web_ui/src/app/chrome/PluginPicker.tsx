@@ -131,6 +131,9 @@ export function PluginPicker({ transport, store }: { transport: WsTransport; sto
   }
 
   function handleSearchKeyDown(event: KeyboardEvent<HTMLInputElement>) {
+    // While an IME is composing, arrows pick candidates and Enter confirms
+    // the text: leave those keys to the IME, never activate a plugin (#1216).
+    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
       focusRow(event.key === "ArrowDown" ? 0 : visiblePlugins.length - 1);

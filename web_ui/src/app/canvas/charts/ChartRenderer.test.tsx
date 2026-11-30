@@ -1,5 +1,5 @@
 import { fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import ChartRenderer from "./ChartRenderer";
 import type { ChartDataRow } from "../../../lib/bridge-core/generated/scene-state";
 
@@ -213,6 +213,65 @@ describe("ChartRenderer", () => {
     expect(container.querySelector(".chart-canvas-wrapper")).toHaveAttribute("data-interactive", "false");
     fireEvent.wheel(svg, { deltaY: -100, clientX: 100, clientY: 100, ctrlKey: true });
     expect(container.querySelector(".chart-canvas-wrapper")).toHaveAttribute("data-interactive", "true");
+  });
+});
+
+describe("legacy chart keyboard zoom and outer canvas scale", () => {
+  it("handles Home, +/- and arrows on the focused chart only, without reaching the outer canvas (#1218)", () => {
+    const outer = vi.fn();
+    const { container } = render(<ChartRenderer chartType="bar" chartData={SAMPLE_DATA.bar} />);
+    // Stands in for the outer canvas/global key handling above React's root.
+    document.body.addEventListener("keydown", outer);
+    onTestFinished(() => document.body.removeEventListener("keydown", outer));
+    const svg = container.querySelector<SVGSVGElement>(".chart-canvas-svg")!;
+    const zoomGroup = svg.querySelector("g")!;
+    expect(svg).toHaveAttribute("aria-keyshortcuts", expect.stringContaining("Home"));
+    svg.focus();
+    // Unzoomed arrows are not consumed: nothing to pan.
+    fireEvent.keyDown(svg, { key: "ArrowLeft" });
+    expect(outer).toHaveBeenCalledTimes(1);
+    fireEvent.keyDown(svg, { key: "+" });
+    const zoomed = zoomGroup.getAttribute("transform");
+    expect(zoomed).toMatch(/scale\(1\.25\)/);
+    expect(screen.getByRole("button", { name: "Reset zoom" })).toBeEnabled();
+    fireEvent.keyDown(svg, { key: "ArrowLeft" });
+    expect(zoomGroup.getAttribute("transform")).not.toBe(zoomed);
+    // A key from a focusable descendant (composite facet marks) is not ours.
+    const child = svg.querySelector("g")!;
+    fireEvent.keyDown(child, { key: "Home" });
+    expect(zoomGroup.getAttribute("transform")).not.toBe("translate(0 0) scale(1)");
+    fireEvent.keyDown(svg, { key: "Home" });
+    expect(zoomGroup.getAttribute("transform")).toBe("translate(0 0) scale(1)");
+    fireEvent.keyDown(svg, { key: "=" });
+    fireEvent.keyDown(svg, { key: "-" });
+    expect(zoomGroup.getAttribute("transform")).toBe("translate(0 0) scale(1)");
+    // Only the unhandled ArrowLeft and the descendant's key bubbled out.
+    expect(outer).toHaveBeenCalledTimes(2);
+    // Modified keys stay with the app (canvas/global shortcuts).
+    fireEvent.keyDown(svg, { key: "0", ctrlKey: true });
+    expect(outer).toHaveBeenCalledTimes(3);
+  });
+
+  it("pans by SVG-local units when the outer canvas is zoomed 2x (#1219)", () => {
+    const { container } = render(<ChartRenderer chartType="bar" chartData={SAMPLE_DATA.bar} />);
+    const svg = container.querySelector<SVGSVGElement>(".chart-canvas-svg")!;
+    const zoomGroup = svg.querySelector("g")!;
+    svg.focus();
+    fireEvent.keyDown(svg, { key: "+" });
+    const before = /translate\(([-\d.]+) ([-\d.]+)\)/.exec(zoomGroup.getAttribute("transform")!)!;
+    const width = Number(svg.getAttribute("width"));
+    const height = Number(svg.getAttribute("height"));
+    vi.spyOn(svg, "getBoundingClientRect").mockReturnValue({
+      left: 0, top: 0, width: width * 2, height: height * 2, right: width * 2, bottom: height * 2, x: 0, y: 0,
+      toJSON: () => ({}),
+    } as DOMRect);
+    svg.setPointerCapture = vi.fn();
+    fireEvent.pointerDown(svg, { pointerId: 1, clientX: 100, clientY: 100 });
+    fireEvent.pointerMove(svg, { pointerId: 1, clientX: 300, clientY: 140 });
+    const after = /translate\(([-\d.]+) ([-\d.]+)\)/.exec(zoomGroup.getAttribute("transform")!)!;
+    // 200 x 40 screen pixels at 2x outer zoom is 100 x 20 chart pixels.
+    expect(Number(after[1]) - Number(before[1])).toBeCloseTo(100, 6);
+    expect(Number(after[2]) - Number(before[2])).toBeCloseTo(20, 6);
   });
 });
 

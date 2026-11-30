@@ -7,6 +7,7 @@
  */
 
 import type { PointerEvent as ReactPointerEvent, RefObject } from "react";
+import { clientToLocal } from "./screenToLocal";
 import { formatLegacyTick } from "./chartScales";
 
 export interface Margin {
@@ -41,7 +42,10 @@ export function tooltipPositionFromEvent(
   event: ReactPointerEvent<Element>,
   wrapperRef: RefObject<HTMLElement>,
 ): { x: number; y: number } {
-  const rect = wrapperRef.current?.getBoundingClientRect();
-  if (!rect) return { x: 0, y: 0 };
-  return { x: event.clientX - rect.left + 12, y: event.clientY - rect.top + 12 };
+  const wrapper = wrapperRef.current;
+  if (!wrapper) return { x: 0, y: 0 };
+  // The tooltip is laid out inside the (outer-canvas-scaled) wrapper, so the
+  // screen offset is divided back to the wrapper's own CSS pixels (#1219).
+  const local = clientToLocal(wrapper, event.clientX, event.clientY);
+  return { x: local.x + 12, y: local.y + 12 };
 }

@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import { SettingsDialog, parseEnvLines } from "./SettingsDialog";
 import { OverlayProvider, useOverlays } from "../overlays/overlays";
 import { ExecutionLimitsProvider } from "../canvas/ExecutionLimitsContext";
-import { WsTimeoutError, type WsTransport } from "../../lib/ws/transport";
+import { WsTimeoutError, WsUnavailableError, type WsTransport } from "../../lib/ws/transport";
 import { ConfirmDialog } from "../ui/ConfirmDialog";
 
 // R7.4a: the first dedicated test file for SettingsDialog.tsx - recon for
@@ -527,8 +527,12 @@ describe("SettingsDialog", () => {
   });
 
   it("saves one text default, leaves overrides inherited, and clears the key", async () => {
-    const { user, push, intents } = setup();
+    const { user, push, intents, transport } = setup();
     await goToApiEndpoint(user, push);
+    const request = transport.request;
+    vi.spyOn(transport, "request").mockImplementation((topic, intent, args, timeoutMs) =>
+      intent === "saveApiConfiguration" ? (request(topic, intent, args, timeoutMs), Promise.resolve({ saved: true }))
+        : request(topic, intent, args, timeoutMs));
     const save = screen.getByRole("button", { name: "Save and activate" });
     expect(save).toBeDisabled();
     await user.type(screen.getByLabelText("API key"), "test-key");
@@ -540,7 +544,45 @@ describe("SettingsDialog", () => {
         task_chat: "custom-chat",
       },
     ]]);
+    expect(await screen.findByText("Saved and activated.")).toBeInTheDocument();
     expect(screen.getByLabelText("API key")).toHaveValue("");
+  });
+
+  it("keeps the key and every edit when a save is refused, then retries deliberately (#1217)", async () => {
+    const { user, push, transport } = setup();
+    await goToApiEndpoint(user, push);
+    let reply!: (value: unknown) => void;
+    const save = vi.spyOn(transport, "request").mockImplementation(() => new Promise((resolve) => { reply = resolve; }));
+    await user.type(screen.getByLabelText("API key"), "dummy-key");
+    await user.type(screen.getByLabelText("Default text model"), "custom-chat");
+    await user.click(screen.getByRole("button", { name: "Save and activate" }));
+    // Pending: the submitted fields are frozen, so no later edit can be lost.
+    expect(screen.getByRole("button", { name: "Saving…" })).toBeDisabled();
+    expect(screen.getByLabelText("API key")).toBeDisabled();
+    expect(screen.getByLabelText("Default text model")).toBeDisabled();
+    await act(async () => reply({ saved: false, message: "The endpoint rejected the model." }));
+    expect(screen.getByRole("alert")).toHaveTextContent("The endpoint rejected the model.");
+    expect(screen.getByLabelText("API key")).toHaveValue("dummy-key");
+    expect(screen.getByLabelText("Default text model")).toHaveValue("custom-chat");
+    expect(save).toHaveBeenCalledTimes(1);
+    await user.click(screen.getByRole("button", { name: "Save and activate" }));
+    expect(save).toHaveBeenCalledTimes(2);
+  });
+
+  it("reports an unconfirmed save without replaying it, and a definite offline refusal (#1217)", async () => {
+    const { user, push, transport } = setup();
+    await goToApiEndpoint(user, push);
+    const save = vi.spyOn(transport, "request").mockRejectedValueOnce(new WsTimeoutError("timed out"))
+      .mockRejectedValueOnce(new WsUnavailableError("not connected"));
+    await user.type(screen.getByLabelText("API key"), "dummy-key");
+    await user.type(screen.getByLabelText("Default text model"), "custom-chat");
+    await user.click(screen.getByRole("button", { name: "Save and activate" }));
+    expect(await screen.findByText("Couldn't confirm the save")).toBeInTheDocument();
+    expect(save).toHaveBeenCalledTimes(1);
+    expect(screen.getByLabelText("API key")).toHaveValue("dummy-key");
+    await user.click(screen.getByRole("button", { name: "Save and activate" }));
+    expect(await screen.findByText(/isn't connected, so nothing was sent/)).toBeInTheDocument();
+    expect(screen.getByLabelText("API key")).toHaveValue("dummy-key");
   });
 
   it("preserves existing task assignments and sends only explicit overrides", async () => {

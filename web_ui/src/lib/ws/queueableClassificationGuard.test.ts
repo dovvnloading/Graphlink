@@ -179,7 +179,9 @@ describe("queueable intent classification (ADR-003 stage 3.6)", () => {
     // Model Check and cancellation are session-only: neither can be replayed after reconnect.
     // Pricing writes are tracked requests, never queued fire-and-forget intents.
     // They do not change the pinned 56 queueable-classification call sites.
-    expect(sites).toHaveLength(56);
+    // Provider saves (#1217) are tracked requests too, so they left the
+    // fireIntent inventory: 55 queueable-classification call sites.
+    expect(sites).toHaveLength(55);
     const pricingSource = readFileSync(join(APP_SRC, "chrome", "ModelPricingSettings.tsx"), "utf-8");
     expect(pricingSource).toContain('transport.request("app-settings", "setPricingOverrides"');
     expect(pricingSource).not.toContain('fireIntent("app-settings", "setPricingOverrides"');
@@ -205,9 +207,12 @@ describe("queueable intent classification (ADR-003 stage 3.6)", () => {
     }
     const cloud = sites.filter((s) => s.file.endsWith("CloudProviderSettings.tsx"));
     expect(cloud.map(({ intent, queueable }) => [intent, queueable]).sort()).toEqual([
-      ["loadApiModels", false], ["resetApiSettings", false], ["saveApiConfiguration", false],
+      ["loadApiModels", false], ["resetApiSettings", false],
       ["setProviderMode", false], ["setViewingApiProvider", true],
     ]);
+    const cloudSource = readFileSync(join(APP_SRC, "chrome", "CloudProviderSettings.tsx"), "utf-8");
+    expect(cloudSource).toContain('transport.request("app-settings", "saveApiConfiguration"');
+    expect(cloudSource).not.toContain('fireIntent("app-settings", "saveApiConfiguration"');
     // Server scans, status probes, model checks, downloads, cancellation,
     // deletion, provider activation and live cloud actions are not safe to
     // replay after a dropped WebSocket, even when their arguments look stable.

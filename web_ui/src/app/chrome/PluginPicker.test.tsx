@@ -1,4 +1,4 @@
-import { act, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { PluginPicker } from "./PluginPicker";
@@ -281,6 +281,37 @@ describe("PluginPicker", () => {
     await user.type(screen.getByRole("searchbox", { name: "Search plugins" }), "node{Enter}");
     expect(intents).toHaveLength(1);
     expect(intents[0]).toEqual(["app-plugins", "executePlugin", ["Conversation Node", null, 0, 0]]);
+  });
+
+  it("leaves composing Enter and arrows to the IME, then a deliberate Enter activates once (#1216)", async () => {
+    const { user, intents } = setup();
+    await user.click(screen.getByText("open plugins"));
+    const input = screen.getByRole("searchbox", { name: "Search plugins" });
+    await user.type(input, "node");
+    fireEvent.keyDown(input, { key: "ArrowDown", isComposing: true });
+    fireEvent.keyDown(input, { key: "Enter", isComposing: true });
+    fireEvent.keyDown(input, { key: "Enter", keyCode: 229 });
+    expect(intents).toHaveLength(0);
+    expect(input).toHaveFocus();
+    expect(screen.getByRole("searchbox", { name: "Search plugins" })).toBeInTheDocument();
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(intents).toEqual([["app-plugins", "executePlugin", ["Conversation Node", null, 0, 0]]]);
+  });
+
+  it("composing Enter never sends an acknowledged scientific launch request (#1216)", async () => {
+    const { user, request, push } = setup();
+    act(() => push({ ...snapshot, categories: [{
+      name: "Scientific Workbench", description: "", plugins: [{ name: "Statistics", description: "Measure a sample.",
+        scienceOperations: [{ id: "describe", title: "Describe samples", description: "Estimate spread.", inputKinds: ["vector"] }] }],
+    }] }));
+    request.mockResolvedValue("node-1");
+    await user.click(screen.getByText("open plugins"));
+    const input = screen.getByRole("searchbox", { name: "Search plugins" });
+    await user.type(input, "spread");
+    fireEvent.keyDown(input, { key: "Enter", isComposing: true });
+    expect(request).not.toHaveBeenCalled();
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(request).toHaveBeenCalledTimes(1);
   });
 
   it("shows no-match feedback and does not execute a plugin from an empty result set", async () => {

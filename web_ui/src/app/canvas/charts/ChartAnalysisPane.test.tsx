@@ -87,6 +87,25 @@ describe("analysis interactions on numerical charts", () => {
     expect(container.querySelectorAll(".chart-analysis-crosshair")).toHaveLength(2);
   });
 
+  it("maps the pointer to the same data point at any outer canvas zoom (#1219)", () => {
+    const { container } = render(<ChartRenderer chartType="scatter" chartData={scatter} />);
+    const svg = svgFor(container);
+    const width = Number(svg.getAttribute("width"));
+    const height = Number(svg.getAttribute("height"));
+    expect(width).toBeGreaterThan(0);
+    const readouts: (string | null)[] = [];
+    for (const zoom of [1, 0.5, 2]) {
+      vi.spyOn(svg, "getBoundingClientRect").mockReturnValue({
+        left: 10, top: 20, width: width * zoom, height: height * zoom,
+        right: 10 + width * zoom, bottom: 20 + height * zoom, x: 10, y: 20, toJSON: () => ({}),
+      } as DOMRect);
+      fireEvent.pointerMove(svg, { pointerId: 1, clientX: 10 + 260 * zoom, clientY: 20 + 150 * zoom });
+      readouts.push(screen.getByRole("status").textContent);
+    }
+    expect(readouts[0]).toMatch(/X: .* Y: /);
+    expect(new Set(readouts).size).toBe(1);
+  });
+
   it("box zoom changes data-space marks (not SVG scale), pans, and resets with one click", () => {
     const { container } = render(<ChartRenderer chartType="scatter" chartData={scatter} />);
     const svg = svgFor(container);

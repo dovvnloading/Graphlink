@@ -23,7 +23,7 @@ import { ChartAnalysisPane } from "./ChartAnalysisPane";
 import type { ChartDataRow, ChartCompositeSpecRow } from "../../../lib/bridge-core/generated/scene-state";
 import { canonicalizeChartSpec, canonicalizeChartAnalysis, ChartSpecError, usesScientificMarks, type ChartAnalysis } from "../chartSpec";
 import { useChartTheme, useElementSize } from "./chartHooks";
-import { useZoomPane } from "./useZoomPane";
+import { useZoomPane, ZOOM_PANE_KEYSHORTCUTS } from "./useZoomPane";
 import { ChartTooltip, type TooltipContent } from "./ChartTooltip";
 import { BarChartMarks } from "./BarChartMarks";
 import { LineChartMarks } from "./LineChartMarks";
@@ -234,6 +234,8 @@ function ChartRenderer({ chartType, chartData, onAnalysisChange, onCompositeDesi
           onPointerUp={handlers.onPointerUp}
           onPointerCancel={handlers.onPointerCancel}
           onWheel={handlers.onWheel}
+          onKeyDown={handlers.onKeyDown}
+          aria-keyshortcuts={ZOOM_PANE_KEYSHORTCUTS}
           style={{ cursor: zoom.scale > 1 ? "grab" : "default" }}
         >
           <g transform={`translate(${zoom.x} ${zoom.y}) scale(${zoom.scale})`}>
