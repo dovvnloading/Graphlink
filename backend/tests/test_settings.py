@@ -706,6 +706,27 @@ def test_save_api_configuration_rejects_missing_api_key(manager):
     assert "API Key" in notifications.message
 
 
+def test_save_api_configuration_replies_with_its_authoritative_outcome(manager, monkeypatch):
+    # #1217: the settings form keeps the entered key unless the reply confirms
+    # the save; a refusal reply carries the same actionable message.
+    notifications = NotificationState()
+    bus = SessionBus("settings-save-outcome-test")
+    bus.register_topic("notification", notifications.payload)
+    register_settings(bus, manager, notifications)
+
+    refused = asyncio.run(bus.dispatch_intent(
+        "app-settings", "saveApiConfiguration", [config.API_PROVIDER_OPENAI, "https://x/v1", "", _six_task_models()]))
+    assert refused == {"saved": False, "message": notifications.message}
+    unknown = asyncio.run(bus.dispatch_intent("app-settings", "saveApiConfiguration", ["Nope", "", "k", {}]))
+    assert unknown["saved"] is False
+
+    monkeypatch.setattr(api_provider, "_build_api_client", lambda p, k, u: (object(), k, u))
+    saved = asyncio.run(bus.dispatch_intent(
+        "app-settings", "saveApiConfiguration", [config.API_PROVIDER_OPENAI, "https://x/v1", "sk-test", _six_task_models()]))
+    assert saved == {"saved": True}
+    assert "sk-test" not in str(refused) + str(unknown)
+
+
 def test_save_api_configuration_rejects_missing_required_model(manager):
     notifications = NotificationState()
     bus = SessionBus("settings-save-missing-model-test")

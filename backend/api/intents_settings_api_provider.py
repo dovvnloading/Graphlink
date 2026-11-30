@@ -116,10 +116,14 @@ def register_settings_api_provider_intents(
             await bus.publish("app-settings")
 
     async def save_api_configuration(provider: str, base_url: str, api_key: str, models_by_task: dict[str, str]):
+        # The reply is the authoritative outcome for the settings form (#1217):
+        # {"saved": True} only after the profile is persisted and activated,
+        # otherwise {"saved": False, "message": ...} with the key redacted.
         profile = CLOUD_PROVIDERS.get(str(provider))
         if profile is None:
-            await notify("Choose a provider from the directory.", "warning")
-            return
+            message = "Choose a provider from the directory."
+            await notify(message, "warning")
+            return {"saved": False, "message": message}
         key = ""
         try:
             endpoint = profile.endpoint(base_url if isinstance(base_url, str) else "")
@@ -135,13 +139,16 @@ def register_settings_api_provider_intents(
                 live.activate_api(staged.snapshot())
             await asyncio.to_thread(run_locked, persist_and_activate)
         except ValueError as exc:
-            await notify(redact_secret(str(exc), key), "warning")
-            return
+            message = redact_secret(str(exc), key)
+            await notify(message, "warning")
+            return {"saved": False, "message": message}
         except Exception as exc:
-            await notify(f"Failed to save the API provider: {redact_secret(str(exc), key)}", "error")
-            return
+            message = f"Failed to save the API provider: {redact_secret(str(exc), key)}"
+            await notify(message, "error")
+            return {"saved": False, "message": message}
         await notify(f"API settings for {provider} have been saved.", "success")
         await publish_configuration()
+        return {"saved": True}
 
     async def reset_api_settings():
         def reset():

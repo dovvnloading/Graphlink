@@ -1,6 +1,6 @@
-import { useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import type { AppSettingsState } from "../../lib/bridge-core/generated/app-settings-state";
-import type { WsTransport } from "../../lib/ws/transport";
+import { WsTopicBlockedError, WsUnavailableError, type WsTransport } from "../../lib/ws/transport";
 import { Select } from "../ui/Select";
 import { TextField } from "../ui/TextField";
 import { Button } from "../ui/Button";
@@ -29,6 +29,11 @@ function isLocalCustomEndpoint(provider: Provider, endpoint: string): boolean {
     return false;
   }
 }
+
+/** What the last Save and activate is known to have done (#1217). */
+type SaveOutcome =
+  | { kind: "idle" } | { kind: "saving" } | { kind: "saved" }
+  | { kind: "refused"; message: string } | { kind: "unknown" };
 
 function ProviderPicker({ state, viewed, onSelect }: {
   state: AppSettingsState;
@@ -63,7 +68,12 @@ function ProviderForm({ state, provider, transport }: {
   const [imageModel, setImageModel] = useState(state.apiModels.task_image_gen ?? "");
   const [expanded, setExpanded] = useState(false);
   const [confirmReset, setConfirmReset] = useState(false);
-  const [saving, setSaving] = useState(false);
+  const [outcome, setOutcome] = useState<SaveOutcome>({ kind: "idle" });
+  const saving = outcome.kind === "saving";
+  // A reply that lands after this form unmounted (provider change, a fresh
+  // settings snapshot, closing Settings) belongs to nothing on screen.
+  const mounted = useRef(true);
+  useEffect(() => () => { mounted.current = false; }, []);
   const textListId = useId();
   const imageListId = useId();
   const overridesId = useId();
@@ -99,10 +109,39 @@ function ProviderForm({ state, provider, transport }: {
       if (value) models[id] = value;
     }
     if (provider.supportsImageGeneration && imageModel.trim()) models.task_image_gen = imageModel.trim();
-    setSaving(true);
-    transport.fireIntent("app-settings", "saveApiConfiguration",
-      [provider.id, endpoint.trim(), key.trim(), models], undefined, false, undefined, () => setSaving(false));
-    setKey("");
+    // A tracked, never-replayed request: the reply says whether the profile
+    // was saved. The entered key stays in this form's memory only until the
+    // save is confirmed, the provider changes or the form closes, so a
+    // refused or unconfirmed save never forces the key to be typed again.
+    setOutcome({ kind: "saving" });
+    transport.request("app-settings", "saveApiConfiguration", [provider.id, endpoint.trim(), key.trim(), models])
+      .then((result) => {
+        if (!mounted.current) return;
+        const reply = result as { saved?: unknown; message?: unknown } | null;
+        if (reply?.saved === true) {
+          setKey("");
+          setOutcome({ kind: "saved" });
+        } else if (reply?.saved === false) {
+          setOutcome({ kind: "refused", message: typeof reply.message === "string" && reply.message
+            ? reply.message : "The provider settings were not saved." });
+        } else {
+          setOutcome({ kind: "unknown" });
+        }
+      })
+      .catch((reason: unknown) => {
+        if (!mounted.current) return;
+        if (reason instanceof WsUnavailableError || reason instanceof WsTopicBlockedError) {
+          setOutcome({ kind: "refused", message: reason instanceof WsTopicBlockedError ? reason.message
+            : "Graphlink isn't connected, so nothing was sent." });
+        } else {
+          setOutcome({ kind: "unknown" });
+        }
+      });
+  };
+  // Editing after a reported outcome makes that outcome stale.
+  const edit = <T,>(setter: (value: T) => void) => (value: T) => {
+    setter(value);
+    if (outcome.kind !== "idle" && outcome.kind !== "saving") setOutcome({ kind: "idle" });
   };
   return (
     <>
@@ -117,14 +156,14 @@ function ProviderForm({ state, provider, transport }: {
           <TextField label="Base URL" type="url" spellCheck={false}
             autoComplete="off" mono description={provider.endpointHint}
             placeholder={provider.defaultBaseUrl || "https://…"} value={endpoint}
-            onValueChange={setEndpoint} />
+            disabled={saving} onValueChange={edit(setEndpoint)} />
         ) : provider.defaultBaseUrl && (
           <div className="cloud-fixed-endpoint"><span>Endpoint</span><code>{provider.defaultBaseUrl}</code></div>
         )}
         <TextField label="API key" type="password" suffix={{ type: "password" }}
           autoComplete="new-password" spellCheck={false}
           placeholder={existingKey && !endpointChanged ? "Leave blank to keep the current key" : "Enter your API key…"}
-          value={key} onValueChange={setKey} />
+          value={key} disabled={saving} onValueChange={edit(setKey)} />
         {source === "environment" && !endpointChanged && <span className="cloud-credential-state">From environment</span>}
         {source === "stored" && !endpointChanged && <span className="cloud-credential-state">Saved key</span>}
         {optionalKey ? <small className="settings-field-hint">Optional for this local endpoint.</small> :
@@ -150,7 +189,7 @@ function ProviderForm({ state, provider, transport }: {
         <TextField label="Default text model" list={textListId} mono spellCheck={false}
           autoComplete="off" placeholder="Select or enter a model ID"
           description="Used for chat, titles, charts, and web tasks."
-          value={mainModel} onValueChange={setMainModel} />
+          value={mainModel} disabled={saving} onValueChange={edit(setMainModel)} />
         <datalist id={textListId}>{textModels.map((id) => <option key={id} value={id} />)}</datalist>
       </FieldGroup>
 
@@ -165,18 +204,25 @@ function ProviderForm({ state, provider, transport }: {
             {textTasks.map(({ id, label }) => (
               <TextField key={id} label={label} type="text" mono list={textListId}
                 autoComplete="off" value={overrides[id] ?? ""} placeholder="Use default text model"
-                onValueChange={(value) => setOverrides({ ...overrides, [id]: value })} />
+                disabled={saving} onValueChange={edit((value: string) => setOverrides({ ...overrides, [id]: value }))} />
             ))}
             {provider.supportsImageGeneration && <>
               <TextField label="Image generation" list={imageListId} mono spellCheck={false}
                 autoComplete="off" value={imageModel} placeholder="Enter an image model ID"
-                onValueChange={setImageModel} />
+                disabled={saving} onValueChange={edit(setImageModel)} />
               <datalist id={imageListId}>{imageModels.map((id) => <option key={id} value={id} />)}</datalist>
             </>}
           </div>}
         </div>
       </div>
 
+      {outcome.kind === "refused" && <InlineAlert variant="error" title="Not saved"
+        body={`${outcome.message} Your entries, including the key, are still here: correct them and save again.`} />}
+      {outcome.kind === "unknown" && <div role="alert">
+        <InlineAlert variant="warning" title="Couldn't confirm the save"
+          body="Graphlink sent the settings but didn't hear back. Check the active route above; if it didn't change, choose Save and activate again." />
+      </div>}
+      {outcome.kind === "saved" && <p role="status" className="settings-update-status">Saved and activated.</p>}
       {confirmReset && <div role="alert">
         <InlineAlert variant="warning" title="Reset API settings?"
           body="This clears all saved provider keys, endpoints, and model assignments. It cannot be undone." />

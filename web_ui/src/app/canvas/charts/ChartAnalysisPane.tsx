@@ -13,6 +13,7 @@ import {
   type ChartAnalysis, type ChartAnnotation,
 } from "../chartSpec";
 import type { ChartTheme } from "./chartTheme";
+import { clientToLocal } from "./screenToLocal";
 import { LineChartMarks } from "./LineChartMarks";
 import { ScientificChartMarks } from "./ScientificChartMarks";
 import { HistogramChartMarks } from "./HistogramChartMarks";
@@ -113,16 +114,20 @@ export function ChartAnalysisPane({
     const point = datumAt(px, py, frame, current);
     return { px, py, ...point };
   }
+  // SVG-local pixels: screen offsets are scaled by the outer canvas zoom,
+  // so they must be divided back before mapping to data (#1219).
+  const localOf = (event: PointerEvent<SVGSVGElement> | WheelEvent<SVGSVGElement>) =>
+    clientToLocal(event.currentTarget, event.clientX, event.clientY);
   function eventPoint(event: PointerEvent<SVGSVGElement> | WheelEvent<SVGSVGElement>): Pointer {
-    const rect = event.currentTarget.getBoundingClientRect();
-    const p = clampPoint(event.clientX - rect.left, event.clientY - rect.top);
+    const local = localOf(event);
+    const p = clampPoint(local.x, local.y);
     return pointAt(p.px, p.py);
   }
 
   function onPointerDown(event: PointerEvent<SVGSVGElement>): void {
     if (event.button !== 0) return;
-    const rect = event.currentTarget.getBoundingClientRect();
-    if (!inside(event.clientX - rect.left, event.clientY - rect.top)) return;
+    const local = localOf(event);
+    if (!inside(local.x, local.y)) return;
     const p = eventPoint(event);
     setCursor(p);
     if (mode === "label") {
@@ -136,8 +141,8 @@ export function ChartAnalysisPane({
 
   function onPointerMove(event: PointerEvent<SVGSVGElement>): void {
     const p = eventPoint(event);
-    const rect = event.currentTarget.getBoundingClientRect();
-    setCursor(inside(event.clientX - rect.left, event.clientY - rect.top) ? p : null);
+    const local = localOf(event);
+    setCursor(inside(local.x, local.y) ? p : null);
     const active = drag.current;
     if (!active || active.id !== event.pointerId) return;
     active.last = p;
