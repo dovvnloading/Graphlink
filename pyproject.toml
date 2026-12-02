@@ -27,6 +27,8 @@ dependencies = [
     "websockets",
     "pywebview",
     "ddgs",
+    # Keep provider startup working with SOCKS proxy environment variables.
+    "httpx[socks]",
     "matplotlib",
     "mutagen",
     "ollama",

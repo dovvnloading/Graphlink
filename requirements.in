@@ -26,8 +26,14 @@ uvicorn
 # drags in httptools/uvloop/watchfiles/PyYAML/python-dotenv, none of which
 # this app uses. uvicorn auto-detects whichever implementation is present.
 websockets
+# The shared lock must retain pywebview's Windows-only pythonnet/CLR
+# dependency closure. Linux pip-compile omits it: preserve those validated
+# hash pins and check a clean Windows install after regenerating the lock.
 pywebview
 ddgs
+# Provider SDKs construct HTTPX clients during import. Keep SOCKS proxy
+# support explicit instead of relying on DDGS to request this extra.
+httpx[socks]
 matplotlib
 mutagen
 ollama
