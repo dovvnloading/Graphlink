@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import ChartRenderer from "./ChartRenderer";
 import type { ChartDataRow } from "../../../lib/bridge-core/generated/scene-state";
@@ -190,6 +190,50 @@ describe("ChartRenderer", () => {
     expect(screen.queryByRole("tooltip")).toBeNull();
   });
 
+  it.each([0.5, 1, 2])("anchors legacy wheel zoom and pan in chart units at canvas scale %s", (scale) => {
+    const { container } = render(<ChartRenderer chartType="bar" chartData={SAMPLE_DATA.bar} />);
+    const svg = container.querySelector(".chart-canvas-svg") as SVGSVGElement;
+    const width = Number(svg.getAttribute("width")) * scale;
+    const height = Number(svg.getAttribute("height")) * scale;
+    vi.spyOn(svg, "getBoundingClientRect").mockReturnValue({
+      left: 40, top: 20, width, height, right: 40 + width, bottom: 20 + height,
+      x: 40, y: 20, toJSON: () => ({}),
+    } as DOMRect);
+    svg.setPointerCapture = vi.fn();
+    const group = svg.querySelector("g")!;
+    fireEvent.focus(svg);
+    const at = (x: number, y: number) => ({ clientX: 40 + x * scale, clientY: 20 + y * scale });
+    fireEvent.wheel(svg, { deltaY: -100, ...at(100, 80) });
+    function transform() {
+      return group.getAttribute("transform")!.match(/-?[\d.]+(?:e[+-]?\d+)?/gi)!.map(Number);
+    }
+    const [x, y, z] = transform();
+    expect(z).toBeCloseTo(1.15);
+    expect(x + 100 * z).toBeCloseTo(100);
+    expect(y + 80 * z).toBeCloseTo(80);
+    fireEvent.pointerDown(svg, { button: 0, pointerId: 1, ...at(100, 80) });
+    fireEvent.pointerMove(svg, { pointerId: 1, ...at(130, 95) });
+    fireEvent.pointerUp(svg, { pointerId: 1, ...at(130, 95) });
+    const [nextX, nextY, nextZ] = transform();
+    expect(nextX - x).toBeCloseTo(30);
+    expect(nextY - y).toBeCloseTo(15);
+    expect(nextZ).toBeCloseTo(z);
+  });
+
+  it("positions HTML chart tooltips in unscaled wrapper pixels", () => {
+    const { container } = render(<ChartRenderer chartType="bar" chartData={SAMPLE_DATA.bar} />);
+    const wrapper = container.querySelector(".chart-canvas-wrapper") as HTMLElement;
+    Object.defineProperties(wrapper, { offsetWidth: { value: 600 }, offsetHeight: { value: 400 } });
+    vi.spyOn(wrapper, "getBoundingClientRect").mockReturnValue({
+      width: 1200, height: 800, left: 40, top: 20, right: 1240, bottom: 820, x: 40, y: 20,
+      toJSON: () => ({}),
+    });
+    fireEvent.pointerMove(container.querySelector(".chart-canvas-svg rect")!, {
+      clientX: 240, clientY: 180,
+    });
+    expect(screen.getByRole("tooltip")).toHaveStyle({ left: "112px", top: "92px" });
+  });
+
   it("zooms in on wheel-up and shows a reset control, which restores the original transform", () => {
     const { container } = render(<ChartRenderer chartType="bar" chartData={SAMPLE_DATA.bar} />);
     const svg = container.querySelector(".chart-canvas-svg")!;
@@ -217,6 +261,78 @@ describe("ChartRenderer", () => {
 });
 
 describe("legacy chart keyboard zoom and outer canvas scale", () => {
+  it("zooms around the actual viewport center and pans by its visible width", () => {
+    const { container } = render(<ChartRenderer chartType="bar" chartData={SAMPLE_DATA.bar} />);
+    const svg = container.querySelector<SVGSVGElement>(".chart-canvas-svg")!;
+    const group = svg.querySelector("g")!;
+    Object.defineProperties(svg, {
+      clientWidth: { value: 300 },
+      clientHeight: { value: 200 },
+    });
+    expect(svg).toHaveAttribute("width", "600");
+    expect(svg).toHaveAttribute("height", "368");
+    svg.focus();
+    fireEvent.keyDown(svg, { key: "+" });
+    expect(group).toHaveAttribute("transform", "translate(-37.5 -25) scale(1.25)");
+    fireEvent.keyDown(svg, { key: "ArrowRight" });
+    expect(group).toHaveAttribute("transform", "translate(-67.5 -25) scale(1.25)");
+    fireEvent.keyDown(svg, { key: "ArrowDown" });
+    expect(group).toHaveAttribute("transform", "translate(-67.5 -45) scale(1.25)");
+  });
+
+  it.each(["bar", "pie", "heatmap"])("keeps keyboard focus after Escape on a %s chart", (chartType) => {
+    const { container } = render(<>
+      <ChartRenderer chartType={chartType} chartData={SAMPLE_DATA[chartType]} />
+      <button type="button">Outside chart</button>
+    </>);
+    const svg = screen.getByRole("application");
+    const wrapper = container.querySelector(".chart-canvas-wrapper")!;
+    svg.focus();
+    fireEvent.keyDown(svg, { key: "+" });
+    expect(wrapper).toHaveAttribute("data-interactive", "true");
+    fireEvent.keyDown(svg, { key: "Escape" });
+    expect(svg).toHaveFocus();
+    expect(wrapper).toHaveAttribute("data-interactive", "false");
+    fireEvent.keyDown(svg, { key: "Home" });
+    expect(svg.querySelector("g")).toHaveAttribute("transform", "translate(0 0) scale(1)");
+    expect(wrapper).toHaveAttribute("data-interactive", "true");
+    act(() => screen.getByRole("button", { name: "Outside chart" }).focus());
+    expect(wrapper).toHaveAttribute("data-interactive", "false");
+  });
+
+  it.each([{ isComposing: true }, { keyCode: 229 }])("leaves composing chart keys alone (%j)", (composition) => {
+    const { container } = render(<ChartRenderer chartType="bar" chartData={SAMPLE_DATA.bar} />);
+    const svg = screen.getByRole("application");
+    const group = svg.querySelector("g")!;
+    svg.focus();
+    fireEvent.keyDown(svg, { key: "+" });
+    const zoomed = group.getAttribute("transform");
+    for (const key of ["+", "-", "Home", "ArrowLeft", "Escape"]) {
+      fireEvent.keyDown(svg, { key, ...composition });
+      expect(group).toHaveAttribute("transform", zoomed);
+      expect(svg).toHaveFocus();
+      expect(container.querySelector(".chart-canvas-wrapper")).toHaveAttribute("data-interactive", "true");
+    }
+    fireEvent.keyDown(svg, { key: "ArrowLeft", shiftKey: true });
+    expect(group).toHaveAttribute("transform", zoomed);
+  });
+
+  it.each(["Home", "+", "toolbar", "Escape", "blur"])("ends a pointer drag after %s", (action) => {
+    const { container } = render(<ChartRenderer chartType="bar" chartData={SAMPLE_DATA.bar} />);
+    const svg = container.querySelector<SVGSVGElement>(".chart-canvas-svg")!;
+    const group = svg.querySelector("g")!;
+    svg.setPointerCapture = vi.fn();
+    svg.focus();
+    fireEvent.keyDown(svg, { key: "+" });
+    fireEvent.pointerDown(svg, { pointerId: 1, clientX: 100, clientY: 100 });
+    if (action === "toolbar") fireEvent.click(screen.getByRole("button", { name: "Reset zoom" }));
+    else if (action === "blur") act(() => svg.blur());
+    else fireEvent.keyDown(svg, { key: action });
+    const transformed = group.getAttribute("transform");
+    fireEvent.pointerMove(svg, { pointerId: 1, clientX: 300, clientY: 140 });
+    expect(group).toHaveAttribute("transform", transformed);
+  });
+
   it("handles Home, +/- and arrows on the focused chart only, without reaching the outer canvas (#1218)", () => {
     const outer = vi.fn();
     const { container } = render(<ChartRenderer chartType="bar" chartData={SAMPLE_DATA.bar} />);
