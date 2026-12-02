@@ -1,4 +1,5 @@
 import { act, render, screen, within } from "@testing-library/react";
+import { StrictMode } from "react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { SettingsDialog, parseEnvLines } from "./SettingsDialog";
@@ -174,7 +175,7 @@ function OpenSettingsButton() {
   );
 }
 
-function setup(initial: Record<string, unknown> = snapshot) {
+function setup(initial: Record<string, unknown> = snapshot, strict = false) {
   const user = userEvent.setup();
   const fake = makeTransport();
   render(
@@ -190,6 +191,7 @@ function setup(initial: Record<string, unknown> = snapshot) {
         <ConfirmDialog />
       </ExecutionLimitsProvider>
     </OverlayProvider>,
+    { wrapper: strict ? StrictMode : undefined },
   );
   act(() => fake.push(initial));
   return { user, ...fake };
@@ -567,6 +569,80 @@ describe("SettingsDialog", () => {
     expect(save).toHaveBeenCalledTimes(1);
     await user.click(screen.getByRole("button", { name: "Save and activate" }));
     expect(save).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps provider controls locked and preserves settlement across a saved snapshot remount", async () => {
+    const { user, push, transport } = setup();
+    await goToApiEndpoint(user, push, {
+      apiKeySource: { openai: "stored" }, apiKeyConfigured: { openai: true },
+    });
+    let reply!: (value: unknown) => void;
+    const save = vi.spyOn(transport, "request").mockImplementationOnce(() =>
+      new Promise(resolve => { reply = resolve; }));
+    await user.type(screen.getByLabelText("API key"), "dummy-key");
+    await user.type(screen.getByLabelText("Default text model"), "new-model");
+    await user.click(screen.getByRole("button", { name: "Save and activate" }));
+    expect(screen.getByRole("button", { name: "API provider" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Reset API settings" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Load available models" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Use saved Custom endpoint" })).toBeDisabled();
+    act(() => push({ ...snapshot, activeSection: "api endpoint", providerMode: "API Endpoint",
+      apiModels: { task_chat: "new-model" }, apiKeyConfigured: { openai: true },
+      apiKeySource: { openai: "stored" } }));
+    expect(screen.getByLabelText("Default text model")).toBeDisabled();
+    await user.click(screen.getByRole("button", { name: "Saving…" }));
+    expect(save).toHaveBeenCalledTimes(1);
+    await act(async () => reply({ saved: true }));
+    expect(screen.getByText("Saved and activated.")).toBeVisible();
+    expect(screen.getByLabelText("Default text model")).toHaveValue("new-model");
+    expect(screen.getByLabelText("Default text model")).toBeEnabled();
+    expect(screen.getByLabelText("API key")).toHaveValue("");
+  });
+
+  it("settles a provider save under StrictMode", async () => {
+    const { user, push, transport } = setup(snapshot, true);
+    await goToApiEndpoint(user, push);
+    vi.spyOn(transport, "request").mockResolvedValueOnce({ saved: true });
+    await user.type(screen.getByLabelText("API key"), "dummy-key");
+    await user.type(screen.getByLabelText("Default text model"), "new-model");
+    await user.click(screen.getByRole("button", { name: "Save and activate" }));
+    expect(await screen.findByText("Saved and activated.")).toBeVisible();
+    expect(screen.getByLabelText("API key")).toHaveValue("");
+    expect(screen.getByLabelText("Default text model")).toBeEnabled();
+  });
+
+  it("does not apply a late save response to a reopened provider form", async () => {
+    const { user, push, transport } = setup();
+    await goToApiEndpoint(user, push);
+    let reply!: (value: unknown) => void;
+    vi.spyOn(transport, "request").mockImplementationOnce(() =>
+      new Promise(resolve => { reply = resolve; }));
+    await user.type(screen.getByLabelText("API key"), "old-dummy-key");
+    await user.type(screen.getByLabelText("Default text model"), "old-model");
+    await user.click(screen.getByRole("button", { name: "Save and activate" }));
+    await user.click(screen.getByRole("button", { name: "Close Settings" }));
+    await user.click(screen.getByText("open settings"));
+    expect(screen.getByLabelText("API key")).toHaveValue("");
+    await user.type(screen.getByLabelText("API key"), "new-dummy-key");
+    await user.type(screen.getByLabelText("Default text model"), "new-model");
+    await act(async () => reply({ saved: true }));
+    expect(screen.queryByText("Saved and activated.")).toBeNull();
+    expect(screen.getByLabelText("API key")).toHaveValue("new-dummy-key");
+    expect(screen.getByLabelText("Default text model")).toHaveValue("new-model");
+    expect(screen.getByRole("button", { name: "Save and activate" })).toBeEnabled();
+  });
+
+  it.each(["connection closed", "transport disposed"])("treats %s after sending as an unknown save outcome", async (reason) => {
+    const { user, push, transport } = setup();
+    await goToApiEndpoint(user, push);
+    const save = vi.spyOn(transport, "request").mockRejectedValueOnce(new WsUnavailableError(reason));
+    await user.type(screen.getByLabelText("API key"), "dummy-key");
+    await user.type(screen.getByLabelText("Default text model"), "new-model");
+    await user.click(screen.getByRole("button", { name: "Save and activate" }));
+    expect(await screen.findByText("Couldn't confirm the save")).toBeVisible();
+    expect(screen.queryByText(/nothing was sent/)).toBeNull();
+    expect(screen.getByLabelText("API key")).toHaveValue("dummy-key");
+    expect(save).toHaveBeenCalledTimes(1);
   });
 
   it("reports an unconfirmed save without replaying it, and a definite offline refusal (#1217)", async () => {

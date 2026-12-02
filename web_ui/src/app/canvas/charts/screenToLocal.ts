@@ -14,10 +14,11 @@ function layoutSize(element: Element): { width: number; height: number } {
   if (typeof HTMLElement !== "undefined" && element instanceof HTMLElement) {
     return { width: element.offsetWidth, height: element.offsetHeight };
   }
-  // An outer <svg> has a CSS layout box; prefer its declared size, which is
-  // exactly the coordinate space its children are drawn in.
-  const width = Number.parseFloat(element.getAttribute("width") ?? "") || element.clientWidth;
-  const height = Number.parseFloat(element.getAttribute("height") ?? "") || element.clientHeight;
+  // These outer SVGs have no viewBox: local units are actual viewport CSS
+  // pixels, even when flex layout overrides their declared width or height.
+  // Attributes are only a fallback before layout (including jsdom).
+  const width = element.clientWidth || Number.parseFloat(element.getAttribute("width") ?? "") || 0;
+  const height = element.clientHeight || Number.parseFloat(element.getAttribute("height") ?? "") || 0;
   return { width, height };
 }
 

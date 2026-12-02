@@ -11,7 +11,7 @@
  */
 
 import {
-  useRef, useState, type KeyboardEvent as ReactKeyboardEvent,
+  useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent, type WheelEvent as ReactWheelEvent,
 } from "react";
 import { clientToLocal, screenScale, type ScreenScale } from "./screenToLocal";
@@ -74,6 +74,9 @@ export interface ZoomPane {
 export function useZoomPane(interactive = true, activate: () => void = () => {}): ZoomPane {
   const [zoom, setZoom] = useState<ZoomState>(IDENTITY);
   const dragRef = useRef<DragState | null>(null);
+  useEffect(() => {
+    if (!interactive) dragRef.current = null;
+  }, [interactive]);
 
   const onWheel = (event: ReactWheelEvent<SVGSVGElement>) => {
     if (!interactive && !event.ctrlKey) return;
@@ -113,23 +116,29 @@ export function useZoomPane(interactive = true, activate: () => void = () => {})
     if (dragRef.current?.pointerId === event.pointerId) dragRef.current = null;
   };
 
-  const reset = () => setZoom(IDENTITY);
+  const reset = () => {
+    dragRef.current = null;
+    setZoom(IDENTITY);
+  };
 
   // Keyboard parity with the analysis pane (#1218): only for keys sent to
   // the focused chart itself, so focusable marks inside it (composite facet
   // selection) and text fields keep their own keys, and a handled key never
   // reaches the outer canvas. Tab still leaves the chart as usual.
   const onKeyDown = (event: ReactKeyboardEvent<SVGSVGElement>) => {
-    if (event.target !== event.currentTarget || event.ctrlKey || event.metaKey || event.altKey) return;
+    if (event.target !== event.currentTarget || event.nativeEvent.isComposing || event.keyCode === 229 ||
+        event.ctrlKey || event.metaKey || event.altKey) return;
     const element = event.currentTarget;
-    const width = Number.parseFloat(element.getAttribute("width") ?? "") || element.clientWidth;
-    const height = Number.parseFloat(element.getAttribute("height") ?? "") || element.clientHeight;
+    // Flex layout can change the visible viewport without changing the
+    // declared attributes; use the same local units as pointer navigation.
+    const width = element.clientWidth || Number.parseFloat(element.getAttribute("width") ?? "") || 0;
+    const height = element.clientHeight || Number.parseFloat(element.getAttribute("height") ?? "") || 0;
     const key = event.key;
     let next: ((prev: ZoomState) => ZoomState) | null = null;
     if (key === "Home" || key === "0") next = () => IDENTITY;
     else if (key === "+" || key === "=") next = (prev) => zoomAbout(prev, KEY_ZOOM_FACTOR, width / 2, height / 2);
     else if (key === "-" || key === "_") next = (prev) => zoomAbout(prev, 1 / KEY_ZOOM_FACTOR, width / 2, height / 2);
-    else if (zoom.scale > MIN_SCALE) {
+    else if (!event.shiftKey && zoom.scale > MIN_SCALE) {
       const step: Record<string, [number, number]> = {
         ArrowLeft: [1, 0], ArrowRight: [-1, 0], ArrowUp: [0, 1], ArrowDown: [0, -1],
       };
@@ -143,6 +152,7 @@ export function useZoomPane(interactive = true, activate: () => void = () => {})
     if (!next) return;
     event.preventDefault();
     event.stopPropagation();
+    dragRef.current = null;
     if (!interactive) activate();
     setZoom(next);
   };

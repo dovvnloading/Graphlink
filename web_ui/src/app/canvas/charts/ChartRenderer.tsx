@@ -72,6 +72,18 @@ function ChartRenderer({ chartType, chartData, onAnalysisChange, onCompositeDesi
     };
     const escape = (event: globalThis.KeyboardEvent) => {
       if (event.key !== "Escape") return;
+      // Legacy facet controls and editors own their Escape key. Leaving the
+      // chart itself preserves focus so the next Tab continues from here.
+      if (!supportsChartAnalysis(chartType)) {
+        if (event.isComposing || event.keyCode === 229) return;
+        if (event.target instanceof Element && wrapperRef.current?.contains(event.target)) {
+          if (!event.target.matches("svg.chart-canvas-svg")) return;
+          event.preventDefault();
+          event.stopPropagation();
+        }
+        setInteractive(false);
+        return;
+      }
       setInteractive(false);
       if (wrapperRef.current?.contains(document.activeElement)) (document.activeElement as HTMLElement)?.blur();
       event.stopPropagation();
@@ -82,7 +94,7 @@ function ChartRenderer({ chartType, chartData, onAnalysisChange, onCompositeDesi
       document.removeEventListener("pointerdown", outside, true);
       document.removeEventListener("keydown", escape, true);
     };
-  }, [interactive, wrapperRef]);
+  }, [interactive, wrapperRef, chartType]);
   const [hover, setHover] = useState<TooltipContent | null>(null);
   const [heatmapPending, setHeatmapPending] = useState<{ source: ChartDataRow; value: ChartAnalysis } | null>(null);
   const [heatmapError, setHeatmapError] = useState("");
@@ -158,7 +170,10 @@ function ChartRenderer({ chartType, chartData, onAnalysisChange, onCompositeDesi
 
   return (
     <div className="chart-canvas-wrapper" ref={wrapperRef} data-interactive={interactive}
-      onPointerDownCapture={() => setInteractive(true)} onFocusCapture={() => setInteractive(true)}>
+      onPointerDownCapture={() => setInteractive(true)} onFocusCapture={() => setInteractive(true)}
+      onBlurCapture={event => {
+        if (!event.currentTarget.contains(event.relatedTarget)) setInteractive(false);
+      }}>
       <div className="chart-legacy-toolbar nodrag">
         <IconButton icon="fit-view" label="Reset zoom" shortcut="Home" size="sm" disabled={!isZoomed} onClick={reset} />
         {chartType === "composite" && <Button size="sm" variant="ghost" onClick={() => {

@@ -172,6 +172,19 @@ it("rejects too many groups across independently valid categorical fields", () =
 });
 
 describe("composite source-row linked brushing", () => {
+  it("lets a focused composite facet clear its selection with Escape", () => {
+    const { container } = render(<ChartRenderer chartType="composite"
+      chartData={canonicalizeChartSpec(SOURCE)} />);
+    fireEvent.click(screen.getByRole("button", { name: "Brush source rows" }));
+    const facet = container.querySelector<SVGElement>('[data-facet="A"] .chart-composite-brush-surface')!;
+    facet.focus();
+    fireEvent.keyDown(facet, { key: "Enter" });
+    expect(screen.getByRole("status")).toHaveTextContent("3 of 6 source rows selected");
+    fireEvent.keyDown(facet, { key: "Escape" });
+    expect(screen.getByRole("status")).not.toHaveTextContent("3 of 6");
+    expect(facet).toHaveFocus();
+  });
+
   it("selects unsampled source rows across every layer and creates an explicit connected branch", async () => {
     const original = JSON.stringify(SOURCE);
     const branch = vi.fn().mockResolvedValue(undefined);
