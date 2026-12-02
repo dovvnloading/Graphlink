@@ -31,6 +31,18 @@ describe("clientToLocal (#1219)", () => {
     expect(screenScale(collapsed)).toEqual({ x: 1, y: 1 });
   });
 
+  it.each([0.5, 1, 2])("uses the actual CSS-constrained SVG viewport at outer zoom %s", (zoom) => {
+    // Flex layout can shrink the outer SVG independently of its width/height
+    // attributes. Without a viewBox, its children still use actual CSS pixels.
+    const svg = svgAt(600, 400, { left: 40, top: 10, width: 300 * zoom, height: 150 * zoom });
+    Object.defineProperties(svg, {
+      clientWidth: { value: 300 },
+      clientHeight: { value: 150 },
+    });
+    expect(screenScale(svg)).toEqual({ x: zoom, y: zoom });
+    expect(clientToLocal(svg, 40 + 100 * zoom, 10 + 50 * zoom)).toEqual({ x: 100, y: 50 });
+  });
+
   it("uses an HTML element's own layout size for overlay positioning", () => {
     const div = document.createElement("div");
     Object.defineProperty(div, "offsetWidth", { value: 400 });

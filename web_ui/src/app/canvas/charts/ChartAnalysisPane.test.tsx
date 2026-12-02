@@ -106,6 +106,83 @@ describe("analysis interactions on numerical charts", () => {
     expect(new Set(readouts).size).toBe(1);
   });
 
+  it.each([0.5, 1, 2])("maps crosshair, annotations and zoom consistently at canvas scale %s", (scale) => {
+    const save = vi.fn();
+    const { container } = render(<ChartRenderer chartType="scatter" chartData={scatter} onAnalysisChange={save} />);
+    const svg = svgFor(container);
+    let currentScale = 1;
+    vi.spyOn(svg, "getBoundingClientRect").mockImplementation(() => {
+      const width = Number(svg.getAttribute("width")) * currentScale;
+      const height = Number(svg.getAttribute("height")) * currentScale;
+      return { left: 40, top: 20, width, height, right: 40 + width, bottom: 20 + height,
+        x: 40, y: 20, toJSON: () => ({}) } as DOMRect;
+    });
+    const at = (x: number, y: number) => ({
+      clientX: 40 + x * currentScale, clientY: 20 + y * currentScale,
+    });
+    const marker = () => svg.querySelector('.chart-scientific-point[data-index="1"] circle');
+    const markerPosition = () => {
+      const circle = marker();
+      expect(circle).not.toBeNull();
+      // Marks use plot-local coordinates inside a translated SVG group.
+      // Include the actual rendered translation to get root-SVG coordinates.
+      const translation = circle!.closest(".chart-scientific-marks")!.getAttribute("transform")!;
+      const match = translation.match(/^translate\(([-\d.]+)[ ,]+([-\d.]+)\)$/);
+      expect(match).not.toBeNull();
+      return {
+        x: Number(match![1]) + Number(circle!.getAttribute("cx")),
+        y: Number(match![2]) + Number(circle!.getAttribute("cy")),
+      };
+    };
+    const cursor = () => screen.getByRole("status").textContent;
+    const point = markerPosition();
+    fireEvent.pointerMove(svg, { pointerId: 1, ...at(point.x, point.y) });
+    const expectedCursor = cursor();
+    expect(expectedCursor).toBe("X: 10 mg/L · Y: 4 mV");
+    currentScale = scale;
+    fireEvent.pointerMove(svg, { pointerId: 1, ...at(point.x, point.y) });
+    expect(cursor()).toBe(expectedCursor);
+
+    openTools();
+    fireEvent.click(screen.getByRole("button", { name: "Text label" }));
+    // Pointer placement uses the separate controlled label field, not the
+    // text field in the precise-coordinate submit form.
+    fireEvent.change(screen.getByLabelText("Annotation label"), { target: { value: "Point" } });
+    const labelPoint = markerPosition(); // Opening tools changes the plot height.
+    currentScale = 1;
+    fireEvent.pointerDown(svg, { button: 0, pointerId: 1, ...at(labelPoint.x, labelPoint.y) });
+    expect(save).toHaveBeenCalledTimes(1);
+    const first = save.mock.calls[0][0] as ChartAnalysis;
+    expect(first.annotations[0]).toMatchObject({ kind: "label", text: "Point" });
+    expect(first.annotations[0]).toMatchObject({ x: expect.closeTo(10, 8), y: expect.closeTo(4, 8) });
+    currentScale = scale;
+    fireEvent.pointerDown(svg, { button: 0, pointerId: 1, ...at(labelPoint.x, labelPoint.y) });
+    expect(save).toHaveBeenCalledTimes(2);
+    const second = save.mock.calls[1][0] as ChartAnalysis;
+    expect(second.annotations).toHaveLength(2);
+    expect(second.annotations[1]).toMatchObject({
+      kind: "label", text: "Point", x: expect.closeTo(10, 8), y: expect.closeTo(4, 8),
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Box zoom" }));
+    const mark = () => markerPosition().x;
+    const zoom = () => {
+      fireEvent.pointerDown(svg, { button: 0, pointerId: 1, ...at(100, 60) });
+      fireEvent.pointerMove(svg, { pointerId: 1, ...at(450, 140) });
+      fireEvent.pointerUp(svg, { pointerId: 1, ...at(450, 140) });
+    };
+    currentScale = 1;
+    const original = mark();
+    zoom();
+    const expectedMark = mark();
+    expect(expectedMark).not.toBeCloseTo(original, 8);
+    fireEvent.click(screen.getByRole("button", { name: "Reset view" }));
+    expect(mark()).toBeCloseTo(original, 8);
+    currentScale = scale;
+    zoom();
+    expect(mark()).toBeCloseTo(expectedMark, 8);
+  });
+
   it("box zoom changes data-space marks (not SVG scale), pans, and resets with one click", () => {
     const { container } = render(<ChartRenderer chartType="scatter" chartData={scatter} />);
     const svg = svgFor(container);
