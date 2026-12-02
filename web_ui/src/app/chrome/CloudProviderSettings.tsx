@@ -34,16 +34,18 @@ function isLocalCustomEndpoint(provider: Provider, endpoint: string): boolean {
 type SaveOutcome =
   | { kind: "idle" } | { kind: "saving" } | { kind: "saved" }
   | { kind: "refused"; message: string } | { kind: "unknown" };
+type SaveArgs = [string, string, string, Record<string, string>];
 
-function ProviderPicker({ state, viewed, onSelect }: {
+function ProviderPicker({ state, viewed, onSelect, disabled }: {
   state: AppSettingsState;
   viewed: Provider;
   onSelect: (id: string) => void;
+  disabled: boolean;
 }) {
   return (
     <FieldGroup title="API provider" description="Choose a provider or a custom endpoint.">
       <FormRow label="API provider" layout="inline">
-        <Select ariaLabel="API provider" value={viewed.id} onChange={onSelect}
+        <Select ariaLabel="API provider" value={viewed.id} onChange={onSelect} disabled={disabled}
           options={state.apiProviders.map((provider) => ({
             value: provider.id, label: provider.label,
             description: provider.description,
@@ -54,10 +56,14 @@ function ProviderPicker({ state, viewed, onSelect }: {
   );
 }
 
-function ProviderForm({ state, provider, transport }: {
+function ProviderForm({ state, provider, transport, saving, outcome, onSave, onEdit }: {
   state: AppSettingsState;
   provider: Provider;
   transport: WsTransport;
+  saving: boolean;
+  outcome: SaveOutcome;
+  onSave: (args: SaveArgs) => Promise<boolean>;
+  onEdit: () => void;
 }) {
   const [key, setKey] = useState("");
   const [endpoint, setEndpoint] = useState(state.apiBaseUrl);
@@ -68,12 +74,6 @@ function ProviderForm({ state, provider, transport }: {
   const [imageModel, setImageModel] = useState(state.apiModels.task_image_gen ?? "");
   const [expanded, setExpanded] = useState(false);
   const [confirmReset, setConfirmReset] = useState(false);
-  const [outcome, setOutcome] = useState<SaveOutcome>({ kind: "idle" });
-  const saving = outcome.kind === "saving";
-  // A reply that lands after this form unmounted (provider change, a fresh
-  // settings snapshot, closing Settings) belongs to nothing on screen.
-  const mounted = useRef(true);
-  useEffect(() => () => { mounted.current = false; }, []);
   const textListId = useId();
   const imageListId = useId();
   const overridesId = useId();
@@ -103,6 +103,7 @@ function ProviderForm({ state, provider, transport }: {
   ])];
   const count = Object.values(overrides).filter((value) => value.trim()).length + Number(!!imageModel.trim());
   const save = () => {
+    if (saving) return;
     const models: Record<string, string> = { task_chat: mainModel.trim() };
     for (const { id } of textTasks) {
       const value = overrides[id]?.trim();
@@ -113,35 +114,14 @@ function ProviderForm({ state, provider, transport }: {
     // was saved. The entered key stays in this form's memory only until the
     // save is confirmed, the provider changes or the form closes, so a
     // refused or unconfirmed save never forces the key to be typed again.
-    setOutcome({ kind: "saving" });
-    transport.request("app-settings", "saveApiConfiguration", [provider.id, endpoint.trim(), key.trim(), models])
-      .then((result) => {
-        if (!mounted.current) return;
-        const reply = result as { saved?: unknown; message?: unknown } | null;
-        if (reply?.saved === true) {
-          setKey("");
-          setOutcome({ kind: "saved" });
-        } else if (reply?.saved === false) {
-          setOutcome({ kind: "refused", message: typeof reply.message === "string" && reply.message
-            ? reply.message : "The provider settings were not saved." });
-        } else {
-          setOutcome({ kind: "unknown" });
-        }
-      })
-      .catch((reason: unknown) => {
-        if (!mounted.current) return;
-        if (reason instanceof WsUnavailableError || reason instanceof WsTopicBlockedError) {
-          setOutcome({ kind: "refused", message: reason instanceof WsTopicBlockedError ? reason.message
-            : "Graphlink isn't connected, so nothing was sent." });
-        } else {
-          setOutcome({ kind: "unknown" });
-        }
-      });
+    void onSave([provider.id, endpoint.trim(), key.trim(), models]).then((saved) => {
+      if (saved) setKey("");
+    });
   };
   // Editing after a reported outcome makes that outcome stale.
   const edit = <T,>(setter: (value: T) => void) => (value: T) => {
     setter(value);
-    if (outcome.kind !== "idle" && outcome.kind !== "saving") setOutcome({ kind: "idle" });
+    if (outcome.kind !== "idle" && outcome.kind !== "saving") onEdit();
   };
   return (
     <>
@@ -178,7 +158,7 @@ function ProviderForm({ state, provider, transport }: {
         <div className="cloud-section-heading">
 
           {provider.supportsCatalog && !bedrockRuntime && <Button variant="secondary" size="sm" className="cloud-small-button"
-            disabled={!canConnect || catalogLoading} onClick={() => transport.fireIntent(
+            disabled={!canConnect || catalogLoading || saving} onClick={() => transport.fireIntent(
               "app-settings", "loadApiModels", [provider.id, key.trim(), endpoint.trim()],
             )}>{catalogLoading ? "Loading models…" : "Load available models"}</Button>}
         </div>
@@ -230,12 +210,13 @@ function ProviderForm({ state, provider, transport }: {
       <div className="settings-button-row cloud-form-actions">
         {confirmReset ? <>
           <Button variant="secondary" onClick={() => setConfirmReset(false)}>Cancel</Button>
-          <Button variant="secondary" onClick={() => {
+          <Button variant="secondary" disabled={saving} onClick={() => {
             transport.fireIntent("app-settings", "resetApiSettings", []);
+            onEdit();
             setKey(""); setEndpoint(provider.defaultBaseUrl); setMainModel(""); setOverrides({});
             setImageModel(""); setConfirmReset(false);
           }}>Confirm reset</Button>
-        </> : <Button variant="ghost" size="sm" className="cloud-reset-button" onClick={() => setConfirmReset(true)}>
+        </> : <Button variant="ghost" size="sm" className="cloud-reset-button" disabled={saving} onClick={() => setConfirmReset(true)}>
           Reset API settings
         </Button>}
         <Button variant="primary"
@@ -251,6 +232,50 @@ export function CloudProviderSettings({ state, transport }: { state: AppSettings
   const viewed = state.apiProviders.find((provider) => provider.id === state.viewingApiProvider);
   const active = state.apiProviders.find((provider) => provider.id === state.activeApiProvider);
   const cloudActive = state.providerMode === "API Endpoint";
+  // Saving can publish persisted values before its reply arrives, remounting
+  // ProviderForm. Keep only the operation's status here; credentials remain
+  // confined to that form's password field and the non-replayed request.
+  const pending = useRef(false);
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
+  const [saveState, setSaveState] = useState<{ providerId: string; outcome: SaveOutcome } | null>(null);
+  const saving = saveState?.outcome.kind === "saving";
+  const outcome: SaveOutcome = saveState && saveState.providerId === viewed?.id ? saveState.outcome : { kind: "idle" };
+  const clearOutcome = () => {
+    if (!pending.current) setSaveState(null);
+  };
+  async function saveConfiguration(args: SaveArgs): Promise<boolean> {
+    if (pending.current) return false;
+    pending.current = true;
+    const providerId = args[0];
+    setSaveState({ providerId, outcome: { kind: "saving" } });
+    let settled: SaveOutcome = { kind: "unknown" };
+    try {
+      const result = await transport.request("app-settings", "saveApiConfiguration", args);
+      const reply = result as { saved?: unknown; message?: unknown } | null;
+      if (reply?.saved === true) {
+        settled = { kind: "saved" };
+      } else if (reply?.saved === false) {
+        settled = { kind: "refused", message: typeof reply.message === "string" && reply.message
+          ? reply.message : "The provider settings were not saved." };
+      }
+    } catch (reason: unknown) {
+      // A closed connection can reject a request after the save was applied.
+      // Only these pre-send rejections prove that nothing was delivered.
+      if (reason instanceof WsTopicBlockedError ||
+          (reason instanceof WsUnavailableError && reason.message === "not connected")) {
+        settled = { kind: "refused", message: reason instanceof WsTopicBlockedError ? reason.message
+          : "Graphlink isn't connected, so nothing was sent." };
+      }
+    } finally {
+      pending.current = false;
+      if (mounted.current) setSaveState({ providerId, outcome: settled });
+    }
+    return mounted.current && settled.kind === "saved";
+  }
   return (
     <div className="settings-general-page cloud-settings">
       <h2 className="settings-page-title">API endpoint</h2>
@@ -259,17 +284,21 @@ export function CloudProviderSettings({ state, transport }: { state: AppSettings
         <span>Active route</span>
         <strong>{cloudActive ? active?.label ?? state.activeApiProvider : state.providerMode}</strong>
         {!cloudActive && active && state.apiKeySource[active.keySlot] && state.apiKeySource[active.keySlot] !== "none" && (
-          <Button variant="ghost" size="sm" className="cloud-use-saved" onClick={() =>
+          <Button variant="ghost" size="sm" className="cloud-use-saved" disabled={saving} onClick={() =>
             transport.fireIntent("app-settings", "setProviderMode", ["API Endpoint"])}>Use saved {active.label}</Button>
         )}
       </div>
-      {viewed && <ProviderPicker state={state} viewed={viewed} onSelect={(id) =>
-        transport.fireIntent("app-settings", "setViewingApiProvider", [id], undefined, true)} />}
+      {viewed && <ProviderPicker state={state} viewed={viewed} disabled={saving} onSelect={(id) => {
+        if (pending.current) return;
+        clearOutcome();
+        transport.fireIntent("app-settings", "setViewingApiProvider", [id], undefined, true);
+      }} />}
       {/* Re-seed the drafts whenever the persisted values change (instant
           section navigation can mount this before the settings state lands). */}
       {viewed ? <ProviderForm key={JSON.stringify([viewed.id, state.apiBaseUrl, state.apiModels,
         state.apiKeyConfigured[viewed.keySlot] ?? false, state.apiKeySource[viewed.keySlot] ?? null])}
-        state={state} provider={viewed} transport={transport} /> :
+        state={state} provider={viewed} transport={transport} saving={saving} outcome={outcome}
+        onSave={saveConfiguration} onEdit={clearOutcome} /> :
         <p role="status" className="settings-update-status">Provider settings are unavailable.</p>}
     </div>
   );
