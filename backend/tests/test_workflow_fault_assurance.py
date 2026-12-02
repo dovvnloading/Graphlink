@@ -113,6 +113,22 @@ async def _wait(engine, ws, run_id):
     return await asyncio.wait_for(engine.wait(ws, run_id), 15)
 
 
+async def _wait_for_slow_adapter(engine, ws, run_id, entered):
+    # Adapter dispatch runs on this loop, after synchronous durable checkpoints.
+    # A timeout on an executor thread measures checkpoint latency, not dispatch.
+    dispatched = asyncio.create_task(entered.wait())
+    terminal = asyncio.create_task(engine.wait(ws, run_id))
+    try:
+        await asyncio.wait((dispatched, terminal), return_when=asyncio.FIRST_COMPLETED)
+        assert entered.is_set(), f"workflow ended before slow adapter dispatch: {terminal.result()}"
+    finally:
+        dispatched.cancel()
+        # engine.wait shields the scheduler, so cancelling this observer cannot
+        # cancel the run that the test must still exercise.
+        terminal.cancel()
+        await asyncio.gather(dispatched, terminal, return_exceptions=True)
+
+
 def _effects(path):
     return [tuple(json.loads(line)) for line in path.with_suffix(".effects").read_text().splitlines()]
 
@@ -313,11 +329,11 @@ def test_duplicate_provider_reply_cannot_overwrite_durable_receipt(tmp_path):
 def test_slow_adapter_cancelled_without_replay(tmp_path):
     async def scenario():
         path = tmp_path / "chats.db"
-        entered = threading.Event()
+        entered = asyncio.Event()
         engine = _engine(path, entered=entered)
         ws = get_default_workspace_id(path)
         run_id = _start(engine, ws, _chain(engine.registry, tail=True, slow=True))
-        assert await asyncio.to_thread(entered.wait, 10)
+        await _wait_for_slow_adapter(engine, ws, run_id, entered)
         before = engine.store.read(ws, run_id)
         assert engine.cancel(ws, run_id)
         record = await _wait(engine, ws, run_id)
@@ -337,11 +353,11 @@ def test_slow_adapter_deadline_without_wall_clock_sleep(tmp_path, monkeypatch):
         original_time = loop.time
         offset = 0
         monkeypatch.setattr(loop, "time", lambda: original_time() + offset)
-        entered = threading.Event()
+        entered = asyncio.Event()
         engine = _engine(path, limits=RunLimits(wall_time_seconds=60), entered=entered)
         ws = get_default_workspace_id(path)
         run_id = _start(engine, ws, _chain(engine.registry, tail=True, slow=True))
-        assert await asyncio.to_thread(entered.wait, 10)
+        await _wait_for_slow_adapter(engine, ws, run_id, entered)
         before = engine.store.read(ws, run_id)
         # Advance the scheduler's monotonic deadline only once dispatch is
         # durably checkpointed; no race against a short real-time sleep.
