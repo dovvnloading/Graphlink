@@ -33,10 +33,27 @@ copyable without token colors. These are resource limits, not a hard
 wall-clock deadline: this integration uses the synchronous Markdown pipeline,
 not a worker or semantic language server.
 
-The design system is graphite monochrome, so syntax roles use distinct
-luminance, weight and italics in both themes. Search highlighting and
-copy/citation behavior remain part of the existing Markdown pipeline.
-The token contrast regression suite checks syntax colors against both themes.
+Code content deliberately uses a chromatic palette, independent of graphite
+application chrome. Each palette has individually tuned dark and light values:
+
+| Syntax role | Visual treatment |
+| --- | --- |
+| Keywords and control flow | Violet, semibold |
+| Strings and regular expressions | Green and gold |
+| Numbers and literals | Amber and warm orange |
+| Functions, builtins, and types | Blue, cyan, and teal |
+| Properties, attributes, and variables | Coral and magenta |
+| Comments and punctuation | Muted slate and neutral blue-grey |
+| Metadata and directives | Lavender |
+| Diff additions and deletions | Green/red text and subtle contrasting fills; +/- prefixes retained |
+| Search results | Gold-toned foreground/background pairs; current match outlined |
+
+Colors are CSS custom properties, so switching theme does not re-tokenize code.
+All 17 foreground roles are checked against the code surface and the existing
+text-bearing surfaces in both themes. Diff and search pairs have additional
+contrast assertions. Citation outlines remain visible without washing out code.
+The base code surface is a deep inset, with preserved indentation and
+horizontal scrolling. Search, citation and copy continue to operate on source.
 
 ## Validation
 

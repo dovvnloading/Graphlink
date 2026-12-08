@@ -1,0 +1,73 @@
+name: Syntax highlighting browser evidence
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - ".github/workflows/syntax-highlighting.yml"
+      - "web_ui/src/app/canvas/syntaxHighlight*"
+      - "web_ui/src/app/canvas/codeFence.ts"
+      - "web_ui/src/app/canvas/NodeMarkdown*"
+      - "web_ui/src/app/canvas/DocumentViewMarkdown*"
+      - "web_ui/src/app/canvas/markdown.css"
+      - "web_ui/src/lib/tokens/gl-vars-dev.css"
+      - "web_ui/e2e/syntax-highlighting.spec.ts"
+      - "web_ui/e2e/helpers.ts"
+      - "web_ui/playwright.config.ts"
+      - "web_ui/package.json"
+      - "web_ui/package-lock.json"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: syntax-highlighting-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  browser:
+    name: Syntax highlighting in Chromium
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: web_ui/.nvmrc
+          cache: npm
+          cache-dependency-path: web_ui/package-lock.json
+      - name: Install backend dependencies
+        run: python -m pip install -r requirements.txt
+      - name: Install frontend dependencies
+        run: npm ci
+        working-directory: web_ui
+      - name: Build production SPA
+        run: npm run build
+        working-directory: web_ui
+      - name: Install Chromium
+        run: npx playwright install --with-deps chromium
+        working-directory: web_ui
+      - name: Verify syntax colors in both production themes
+        run: npx playwright test e2e/syntax-highlighting.spec.ts --project=chromium --workers=1 --retries=0 --trace=retain-on-failure
+        working-directory: web_ui
+      - name: Preserve theme screenshots
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: syntax-highlighting-review
+          path: web_ui/test-results/**/syntax-*.png
+          if-no-files-found: warn
+          retention-days: 14
+      - name: Preserve failed browser traces
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: syntax-highlighting-browser-failure
+          path: web_ui/test-results/
+          if-no-files-found: warn
+          retention-days: 7

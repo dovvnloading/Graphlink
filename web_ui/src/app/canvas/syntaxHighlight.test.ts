@@ -71,6 +71,8 @@ describe("Graphlink syntax highlighting", () => {
     ["c#", 'public class Item { public int Value { get; set; } }\n'],
     ["f#", 'let square x = x * x\n'],
     ["objective-c", '@interface Person : NSObject\n@end\n'],
+    ["Objective-C++", '@implementation Item\n@end\n'],
+    ["objc++", '@interface Item : NSObject\n@end\n'],
     ["rust", 'fn main() { let n: u32 = 42; }\n'],
     ["go", 'package main\nfunc main() { println("hi") }\n'],
     ["haskell", 'module Main where\nmain = putStrLn "hi"\n'],
@@ -108,6 +110,18 @@ describe("Graphlink syntax highlighting", () => {
     expect(spans.some((span) => hasClass(span, "hljs-keyword") && textOf(span) === "def")).toBe(true);
     expect(spans.some((span) => hasClass(span, "hljs-string") && textOf(span) === '"hello"')).toBe(true);
     expect(spans.some((span) => hasClass(span, "hljs-comment") && textOf(span).includes("# comment"))).toBe(true);
+  });
+
+  it("keeps embedded language tokens and diff roles available for the theme", () => {
+    const html = codeBlock("html", '<script>const count = 42;</script><div data-id="1">Hi</div>\n');
+    const diff = codeBlock("diff", "-old value\n+new value\n");
+    highlight(documentWith(html, diff));
+    expect(tokenSpans(html).some((span) => hasClass(span, "hljs-keyword") && textOf(span) === "const")).toBe(true);
+    expect(tokenSpans(html).some((span) => hasClass(span, "hljs-number") && textOf(span) === "42")).toBe(true);
+    expect(tokenSpans(diff).some((span) => hasClass(span, "hljs-addition") && textOf(span).startsWith("+"))).toBe(true);
+    expect(tokenSpans(diff).some((span) => hasClass(span, "hljs-deletion") && textOf(span).startsWith("-"))).toBe(true);
+    expect(textOf(html)).toContain("<script>const count = 42;</script>");
+    expect(textOf(diff)).toBe("-old value\n+new value\n");
   });
 
   it("preserves partial streams, indentation, Unicode, entities and HTML-like text", () => {

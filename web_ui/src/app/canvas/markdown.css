@@ -28,16 +28,30 @@
 .node-md-code-block-language, .document-view-code-block-language {
   color: var(--gl-surface-text-muted);
   font-family: var(--gl-font-mono);
-  text-transform: uppercase;
+  overflow-wrap: anywhere;
 }
 .chat-node-content .node-md-code-block pre, .chat-node-content .document-view-code-block pre {
   margin: 0;
   border: 0;
   border-radius: 0;
   overflow-x: auto;
-  background-color: var(--gl-surface-inset);
+  background-color: var(--gl-surface-inset-deep);
 }
-.node-md-code-block pre code, .document-view-code-block pre code { font-family: var(--gl-font-mono); }
+.node-md-code-block pre, .document-view-code-block pre {
+  background-color: var(--gl-surface-inset-deep);
+  line-height: 1.55;
+  white-space: pre;
+  tab-size: 4;
+}
+.node-md-code-block pre code, .document-view-code-block pre code {
+  color: var(--gl-surface-text-primary);
+  font-family: var(--gl-font-mono);
+}
+/* Keep the tested code background under citation highlighting. Its existing
+   outline still identifies the cited passage without washing out tokens. */
+.document-view-panel-scroll .document-view-code-block pre.document-view-cited-passage {
+  background-color: var(--gl-surface-inset-deep);
+}
 .node-md-table-wrapper, .document-view-table-wrapper {
   max-width: 100%;
   overflow-x: auto;
@@ -65,44 +79,78 @@
   margin-left: var(--gl-space-0-5);
   vertical-align: middle;
 }
-/* Highlight.js scopes, including compound roles and embedded grammars.
-   Graphlink is deliberately graphite monochrome: distinguish roles through
-   luminance and weight rather than introducing a second visual palette. */
-.chat-node-content .hljs {
+/* Content palette only. Token scopes describe grammar roles, not application
+   status or branding. Nested scopes override their enclosing scope naturally. */
+.hljs {
   color: var(--gl-surface-text-primary);
   background: transparent;
 }
-.hljs :is(.hljs-comment, .hljs-quote, .hljs-meta.prompt_) {
-  color: var(--gl-syntax-comment);
-  font-style: italic;
-}
-.hljs :is(.hljs-keyword, .hljs-selector-tag, .hljs-literal, .hljs-meta, .hljs-doctag, .hljs-template-tag) {
+.hljs :is(.hljs-keyword, .hljs-selector-tag, .hljs-template-tag) {
   color: var(--gl-syntax-keyword);
   font-weight: var(--gl-weight-semibold);
 }
-.hljs :is(.hljs-string, .hljs-regexp, .hljs-link) { color: var(--gl-syntax-string); }
-.hljs :is(.hljs-number, .hljs-symbol, .hljs-bullet, .hljs-char.escape_) { color: var(--gl-syntax-number); }
-.hljs :is(.hljs-title, .hljs-section, .hljs-function, .hljs-name, .hljs-type, .hljs-class, .hljs-constructor) {
+.hljs .hljs-literal { color: var(--gl-syntax-literal); }
+.hljs :is(.hljs-string, .hljs-link) { color: var(--gl-syntax-string); }
+.hljs :is(.hljs-regexp, .hljs-char.escape_) { color: var(--gl-syntax-regexp); }
+.hljs :is(.hljs-number, .hljs-symbol, .hljs-bullet) { color: var(--gl-syntax-number); }
+.hljs :is(.hljs-title, .hljs-function, .hljs-section, .hljs-constructor) {
   color: var(--gl-syntax-function);
+}
+.hljs :is(.hljs-type, .hljs-title.class_, .hljs-class, .hljs-name) {
+  color: var(--gl-syntax-type);
 }
 .hljs :is(.hljs-title.class_, .hljs-title.function_, .hljs-section, .hljs-type, .hljs-name) {
   font-weight: var(--gl-weight-semibold);
 }
 .hljs .hljs-title.function_.invoke__ { font-weight: var(--gl-weight-regular); }
-.hljs :is(.hljs-built_in, .hljs-attr, .hljs-attribute, .hljs-property, .hljs-variable, .hljs-template-variable,
-  .hljs-selector-id, .hljs-selector-class, .hljs-selector-attr, .hljs-selector-pseudo, .hljs-module) {
-  color: var(--gl-syntax-builtin);
+.hljs :is(.hljs-built_in, .hljs-variable.language_, .hljs-module) { color: var(--gl-syntax-builtin); }
+.hljs :is(.hljs-attr, .hljs-attribute, .hljs-property, .hljs-selector-attr) { color: var(--gl-syntax-property); }
+.hljs :is(.hljs-variable, .hljs-template-variable, .hljs-selector-id, .hljs-selector-class) { color: var(--gl-syntax-variable); }
+.hljs :is(.hljs-meta, .hljs-doctag, .hljs-selector-pseudo) { color: var(--gl-syntax-meta); }
+.hljs :is(.hljs-comment, .hljs-quote, .hljs-meta.prompt_) {
+  color: var(--gl-syntax-comment);
+  font-style: italic;
 }
-.hljs :is(.hljs-operator, .hljs-punctuation, .hljs-tag) { color: var(--gl-syntax-comment); }
-.hljs :is(.hljs-subst, .hljs-params) { color: var(--gl-surface-text-primary); font-weight: var(--gl-weight-regular); }
-.hljs .hljs-addition { color: var(--gl-surface-text-strong); font-weight: var(--gl-weight-semibold); }
-.hljs .hljs-deletion { color: var(--gl-syntax-comment); }
+.hljs .hljs-operator { color: var(--gl-syntax-operator); }
+.hljs .hljs-punctuation { color: var(--gl-syntax-punctuation); }
+.hljs .hljs-tag { color: var(--gl-syntax-tag); }
+.hljs :is(.hljs-subst, .hljs-params, .hljs-code) {
+  color: var(--gl-surface-text-primary);
+  font-weight: var(--gl-weight-regular);
+}
+/* Unified diffs retain their actual +/- prefixes; hue is supplementary. */
+.hljs .hljs-addition {
+  color: var(--gl-syntax-addition);
+  background-color: var(--gl-syntax-addition-background);
+  font-weight: var(--gl-weight-semibold);
+}
+.hljs .hljs-deletion {
+  color: var(--gl-syntax-deletion);
+  background-color: var(--gl-syntax-deletion-background);
+}
 .hljs .hljs-emphasis { font-style: italic; }
 .hljs .hljs-strong { font-weight: var(--gl-weight-semibold); }
-/* Search matches have their own contrast pair; do not inherit a dim token
-   color over the search background. The current-match rule remains distinct. */
-.hljs mark.document-view-search-match:not(.document-view-search-match-current) {
-  color: var(--gl-surface-text-bright);
+/* Explicit contrast pairs for find results, including plain-text fallback
+   blocks and matches spanning token boundaries. Current also gets an outline. */
+:is(.node-md-code-block, .document-view-code-block) pre mark.document-view-search-match {
+  background-color: var(--gl-syntax-match-background);
+  color: var(--gl-syntax-match-foreground);
+  text-decoration: underline;
+  text-decoration-color: currentColor;
+}
+:is(.node-md-code-block, .document-view-code-block) pre mark.document-view-search-match-current {
+  background-color: var(--gl-syntax-current-match-background);
+  color: var(--gl-syntax-current-match-foreground);
+  outline: 1px solid currentColor;
+  text-decoration: none;
+}
+@media (forced-colors: active) {
+  :is(.node-md-code-block, .document-view-code-block) pre mark.document-view-search-match {
+    outline: 1px solid currentColor;
+  }
+  :is(.node-md-code-block, .document-view-code-block) pre mark.document-view-search-match-current {
+    outline: 2px solid currentColor;
+  }
 }
 .katex, .katex-display { color: var(--gl-surface-text-primary); }
 .katex-display { overflow-x: auto; margin: var(--gl-space-2) 0; }

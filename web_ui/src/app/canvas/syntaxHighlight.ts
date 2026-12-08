@@ -22,6 +22,7 @@ const MAX_CACHE_NODES = 24_000;
 // by the installed grammar registry. No guessing for unknown/unlabelled code.
 const ALIASES = new Map([
   ["c++", "cpp"], ["c#", "csharp"], ["f#", "fsharp"],
+  ["objective-c", "objectivec"], ["objective-c++", "objectivec"], ["objc++", "objectivec"],
   ["js", "javascript"], ["jsx", "javascript"], ["mjs", "javascript"], ["cjs", "javascript"],
   ["ts", "typescript"], ["tsx", "typescript"], ["mts", "typescript"], ["cts", "typescript"],
   ["py", "python"], ["python3", "python"], ["py3", "python"],
