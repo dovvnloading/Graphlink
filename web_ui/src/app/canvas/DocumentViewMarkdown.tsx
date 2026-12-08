@@ -5,7 +5,7 @@ import { Icon } from "../ui/icons/Icon";
 import "./markdown.css";
 import remarkGfm from "remark-gfm";
 import { remarkAlert } from "remark-github-blockquote-alert";
-import rehypeHighlight from "rehype-highlight";
+import { languageFromClassName, rehypeSyntaxHighlight } from "./syntaxHighlight";
 import rehypeSlug from "rehype-slug";
 import rehypeAutolinkHeadings from "rehype-autolink-headings";
 import rehypeExternalLinks from "rehype-external-links";
@@ -40,9 +40,8 @@ import { copyText as copyToClipboard } from "../clipboard";
  *    "append", but overriding `properties` at all replaces that default, so
  *    it must be restated here) so it never distracts screen-reader/keyboard
  *    navigation from the real heading text.
- * 3. rehype-highlight: unchanged from the existing chat/note markdown setup
- *    - still the source of the `hljs`/`language-xxx` classes the CodeBlock
- *    override below reads to show a language badge.
+ * 3. rehypeSyntaxHighlight: the same bounded, full-grammar syntax pipeline
+ *    used by node cards; language badges keep the author's fence label.
  * 4. rehype-external-links: adds `rel`/`target` only to absolute http(s)
  *    links (verified directly against its own source - it explicitly skips
  *    relative paths and `#fragment` links, so the anchor links step 2 just
@@ -61,10 +60,8 @@ import { copyText as copyToClipboard } from "../clipboard";
  * this app's theme system).
  *
  * 5. rehypeHighlightSearchMatches (stage 3, "in-document search/find"): runs
- *    last, after rehype-highlight has already tokenized code blocks into
- *    their own syntax-highlighting spans - see that plugin's own doc
- *    comment (documentViewSearchHighlight.ts) for why it only matches
- *    within a single text node, and why the query is regex-escaped first.
+ *    after syntax highlighting so the search plugin can group matches
+ *    spanning adjacent syntax tokens into one logical result.
  *    A no-op when `searchQuery` is empty/undefined, so the common case
  *    (search bar closed) adds no extra tree-walk cost beyond an early return.
  */
@@ -89,20 +86,19 @@ const CodeBlock = memo(function CodeBlock({ node: _node, children, ...props }: J
   const [copied, setCopied] = useState(false);
 
   // Fenced code blocks are always `pre > code` (one child) - the language
-  // lives on that inner <code> element's own className (rehype-highlight's
+  // lives on that inner <code> element's own className (the syntax highlighter's
   // "hljs language-xxx" shape), not on this <pre>'s.
   const codeChild = Array.isArray(children) ? children[0] : children;
   const codeClassName =
     codeChild !== null && typeof codeChild === "object" && "props" in codeChild
       ? ((codeChild.props as { className?: string }).className ?? "")
       : "";
-  const languageMatch = /language-(\w+)/.exec(codeClassName);
-  const language = languageMatch ? languageMatch[1] : "";
+  const language = languageFromClassName(codeClassName);
 
   function onCopy() {
     // Reading .textContent off the rendered DOM node (rather than trying to
     // reconstruct the source string by walking React children) sidesteps
-    // rehype-highlight's own deeply-nested syntax-highlighting <span>s -
+    // the syntax highlighter's own deeply-nested syntax-highlighting <span>s -
     // .textContent flattens through any depth of those for free.
     const text = preRef.current?.textContent ?? "";
     if (!text) return;
@@ -270,7 +266,7 @@ export function DocumentViewMarkdown({ content, searchQuery, citation }: {
             content: { type: "text", value: "#" },
           },
         ],
-        rehypeHighlight,
+        rehypeSyntaxHighlight,
         [rehypeExternalLinks, { target: "_blank", rel: ["nofollow", "noopener", "noreferrer"] }],
         [rehypeHighlightSearchMatches, searchQuery ?? ""],
         [rehypeHighlightCitedPassage, content, citation?.offsetStart ?? -1, citation?.offsetEnd ?? -1],

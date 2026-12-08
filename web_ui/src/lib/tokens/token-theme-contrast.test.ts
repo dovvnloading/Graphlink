@@ -174,6 +174,12 @@ const TEXT_TOKENS: Array<[textVar: string, minRatio: number]> = [
   ["--gl-semantic-status-info", WCAG_AA_TEXT],
   ["--gl-palette-selection", WCAG_AA_TEXT],
   ["--gl-semantic-search-highlight", WCAG_AA_TEXT],
+  ["--gl-syntax-builtin", WCAG_AA_TEXT],
+  ["--gl-syntax-comment", WCAG_AA_TEXT],
+  ["--gl-syntax-function", WCAG_AA_TEXT],
+  ["--gl-syntax-keyword", WCAG_AA_TEXT],
+  ["--gl-syntax-number", WCAG_AA_TEXT],
+  ["--gl-syntax-string", WCAG_AA_TEXT],
 ];
 
 // Keep the field in the checked set; it is the lowest-contrast light surface.

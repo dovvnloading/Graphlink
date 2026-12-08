@@ -35,6 +35,7 @@
   border: 0;
   border-radius: 0;
   overflow-x: auto;
+  background-color: var(--gl-surface-inset);
 }
 .node-md-code-block pre code, .document-view-code-block pre code { font-family: var(--gl-font-mono); }
 .node-md-table-wrapper, .document-view-table-wrapper {
@@ -64,21 +65,45 @@
   margin-left: var(--gl-space-0-5);
   vertical-align: middle;
 }
+/* Highlight.js scopes, including compound roles and embedded grammars.
+   Graphlink is deliberately graphite monochrome: distinguish roles through
+   luminance and weight rather than introducing a second visual palette. */
 .chat-node-content .hljs {
   color: var(--gl-surface-text-primary);
   background: transparent;
 }
-.chat-node-content :is(.hljs-comment, .hljs-quote) {
+.hljs :is(.hljs-comment, .hljs-quote, .hljs-meta.prompt_) {
   color: var(--gl-syntax-comment);
   font-style: italic;
 }
-.chat-node-content :is(.hljs-keyword, .hljs-selector-tag, .hljs-literal, .hljs-meta) { color: var(--gl-syntax-keyword); }
-.chat-node-content :is(.hljs-string, .hljs-regexp, .hljs-addition) { color: var(--gl-syntax-string); }
-.chat-node-content :is(.hljs-number, .hljs-symbol, .hljs-bullet) { color: var(--gl-syntax-number); }
-.chat-node-content :is(.hljs-title, .hljs-section, .hljs-function, .hljs-name, .hljs-type) { color: var(--gl-syntax-function); }
-.chat-node-content :is(.hljs-built_in, .hljs-attribute, .hljs-variable, .hljs-template-tag, .hljs-template-variable) { color: var(--gl-syntax-builtin); }
-.chat-node-content .hljs-emphasis { font-style: italic; }
-.chat-node-content .hljs-strong { font-weight: var(--gl-weight-semibold); }
+.hljs :is(.hljs-keyword, .hljs-selector-tag, .hljs-literal, .hljs-meta, .hljs-doctag, .hljs-template-tag) {
+  color: var(--gl-syntax-keyword);
+  font-weight: var(--gl-weight-semibold);
+}
+.hljs :is(.hljs-string, .hljs-regexp, .hljs-link) { color: var(--gl-syntax-string); }
+.hljs :is(.hljs-number, .hljs-symbol, .hljs-bullet, .hljs-char.escape_) { color: var(--gl-syntax-number); }
+.hljs :is(.hljs-title, .hljs-section, .hljs-function, .hljs-name, .hljs-type, .hljs-class, .hljs-constructor) {
+  color: var(--gl-syntax-function);
+}
+.hljs :is(.hljs-title.class_, .hljs-title.function_, .hljs-section, .hljs-type, .hljs-name) {
+  font-weight: var(--gl-weight-semibold);
+}
+.hljs .hljs-title.function_.invoke__ { font-weight: var(--gl-weight-regular); }
+.hljs :is(.hljs-built_in, .hljs-attr, .hljs-attribute, .hljs-property, .hljs-variable, .hljs-template-variable,
+  .hljs-selector-id, .hljs-selector-class, .hljs-selector-attr, .hljs-selector-pseudo, .hljs-module) {
+  color: var(--gl-syntax-builtin);
+}
+.hljs :is(.hljs-operator, .hljs-punctuation, .hljs-tag) { color: var(--gl-syntax-comment); }
+.hljs :is(.hljs-subst, .hljs-params) { color: var(--gl-surface-text-primary); font-weight: var(--gl-weight-regular); }
+.hljs .hljs-addition { color: var(--gl-surface-text-strong); font-weight: var(--gl-weight-semibold); }
+.hljs .hljs-deletion { color: var(--gl-syntax-comment); }
+.hljs .hljs-emphasis { font-style: italic; }
+.hljs .hljs-strong { font-weight: var(--gl-weight-semibold); }
+/* Search matches have their own contrast pair; do not inherit a dim token
+   color over the search background. The current-match rule remains distinct. */
+.hljs mark.document-view-search-match:not(.document-view-search-match-current) {
+  color: var(--gl-surface-text-bright);
+}
 .katex, .katex-display { color: var(--gl-surface-text-primary); }
 .katex-display { overflow-x: auto; margin: var(--gl-space-2) 0; }
 .markdown-alert {

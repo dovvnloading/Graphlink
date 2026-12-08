@@ -6,6 +6,7 @@ import { CollapseToggleButton } from "./CollapseToggleButton";
 import { downloadTextFile } from "./downloadTextFile";
 import type { MenuPosition } from "./menuPosition";
 import { NodeMarkdown } from "./NodeMarkdown";
+import { fenceCode } from "./codeFence";
 import { NodeMenu } from "./NodeMenu";
 import { NodeHeading } from "./NodeHeading";
 import { NodeShell } from "./NodeShell";
@@ -116,10 +117,6 @@ function CodeSandboxNodeMenu({
   );}
 
 // -- helpers ----------------------------------------------------------------
-
-function toPythonFence(code: string): string {
-  return "```python\n" + code + "\n```";
-}
 
 const MAX_LIVE_TERMINAL_CHARS = 64_000;
 const OLDER_OUTPUT_HIDDEN = "[Earlier terminal output hidden to limit memory]\n";
@@ -452,7 +449,7 @@ export const CodeSandboxNodeView = memo(function CodeSandboxNodeView({
                 disabled={savingCode} spellCheck={false} />
             ) : data.codeSandboxCode ? (
               <div className="chat-node-content code-sandbox-node-code">
-                <NodeMarkdown content={toPythonFence(data.codeSandboxCode)} />
+                <NodeMarkdown content={fenceCode(data.codeSandboxCode, "python")} />
               </div>
             ) : null}
           </div>

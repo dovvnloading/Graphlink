@@ -55,7 +55,7 @@ export default defineConfig({
         // view's shared markdown renderer, itself eagerly rendered - not a
         // React.lazy boundary, so nothing splits it out automatically) is
         // the ONLY thing in the app that imports katex/rehype-katex or
-        // highlight.js/rehype-highlight. Both are large (katex's parser +
+        // highlight.js/lowlight. Both are large (katex's parser +
         // fonts-adjacent JS, highlight.js's grammar table) and otherwise
         // land in the single main chunk just because one eagerly-rendered
         // node view uses markdown - manualChunks forces them into their own
@@ -63,7 +63,7 @@ export default defineConfig({
         // dependencies most sessions may only use through node text.
         manualChunks: {
           katex: ["katex", "rehype-katex"],
-          "highlight.js": ["highlight.js", "rehype-highlight"],
+          "highlight.js": ["highlight.js", "lowlight"],
         },
       },
     },
