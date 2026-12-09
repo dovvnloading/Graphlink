@@ -7,7 +7,8 @@ import type { SceneStore } from "./sceneStore";
 
 function OpenProbe() {
   const overlays = useOverlays();
-  return <span data-testid="switcher-open">{String(overlays.isOpen("quick-switcher"))}</span>;
+  return <><span data-testid="switcher-open">{String(overlays.isOpen("quick-switcher"))}</span>
+    <span data-testid="investigation-open">{String(overlays.isOpen("investigation"))}</span></>;
 }
 
 function renderEmpty() {
@@ -20,6 +21,14 @@ function renderEmpty() {
 }
 
 describe("EmptyGraph", () => {
+  it("starts with a question and opens the investigation without a model", async () => {
+    const user = userEvent.setup();
+    renderEmpty();
+    expect(screen.getByRole("heading", { name: "What do you want to figure out?" })).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Start an investigation" }));
+    expect(screen.getByTestId("investigation-open")).toHaveTextContent("true");
+  });
+
   it("lists real keyboard shortcuts discovered from the shortcut resolver", () => {
     renderEmpty();
     const hints = screen.getByRole("list", { name: "Keyboard shortcuts" });

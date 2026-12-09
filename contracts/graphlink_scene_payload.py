@@ -956,6 +956,65 @@ class ScenePinRow:
 
 
 @dataclass
+class InvestigationInputSnapshotRow:
+    nodeId: str
+    title: str
+    fingerprint: str
+    contentSnapshot: str
+    contentTruncated: bool
+    sourceLabel: str
+    sourceUrl: str
+    sourceExcerpt: str
+
+
+@dataclass
+class InvestigationReviewRow:
+    reviewedAt: str
+    note: str
+    fingerprint: str
+    contentSnapshot: str
+    contentTruncated: bool
+    inputSnapshots: list[InvestigationInputSnapshotRow]
+
+
+@dataclass
+class InvestigationItemRow:
+    nodeId: str
+    role: Literal["question", "hypothesis", "assumption", "evidence", "experiment", "claim", "conclusion"]
+    title: str
+    contentPreview: str
+    sourceLabel: str
+    sourceUrl: str
+    sourceExcerpt: str
+    reviewStatus: Literal["unreviewed", "current", "needs_review"]
+    changedNodeIds: list[str]
+    missingNodeIds: list[str]
+    reviewedAt: str
+    reviewNote: str
+    currentFingerprint: str
+    blockedReasons: list[str]
+    reviewHistory: list[InvestigationReviewRow]
+
+
+@dataclass
+class InvestigationLinkRow:
+    id: str
+    sourceId: str
+    targetId: str
+    relation: Literal["supports", "contradicts", "depends_on", "tests"]
+
+
+@dataclass
+class InvestigationStateRow:
+    question: str
+    successCriteria: str
+    items: list[InvestigationItemRow]
+    links: list[InvestigationLinkRow]
+    affectedNodeIds: list[str]
+    runnableNodeIds: list[str]
+
+
+@dataclass
 class SceneStatePayload:
     """The complete published snapshot, including the envelope fields the
     event bus stamps onto every topic's payload."""
@@ -994,4 +1053,5 @@ class SceneStatePayload:
     canRedo: bool = False
     undoLabel: str = ""
     redoLabel: str = ""
+    investigation: InvestigationStateRow | None = None
     minCompatibleSchemaVersion: int | None = None

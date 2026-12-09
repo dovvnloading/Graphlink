@@ -75,6 +75,7 @@ from backend.domain.node_access import is_node_of, require_node
 from backend.domain.node_states import ChatState, CodeState, FrameState, NodeState
 from backend.domain.node_wire import node_wire
 from backend.domain.staleness import scene_staleness
+from backend.domain.investigation import InvestigationState, investigation_payload
 from backend.domain.table_workflows import TableOps, TableReadCache
 from backend.domain.nodes_agent_runs import AgentRunOps
 from backend.domain.nodes_code_review import CodeReviewOps
@@ -254,6 +255,7 @@ class SceneDocument(
     # one branch's indexed passages from being mistaken for another's.
     branch_index_sources: dict[str, str] = field(default_factory=dict)
     graph_runs: list[dict[str, Any]] = field(default_factory=list)
+    investigation: InvestigationState | None = None
     graph_run_epoch: uuid.UUID = field(default_factory=uuid.uuid4, repr=False, compare=False)
     # ADR-014 stage 14.2: the live-wire half of the Plugin SDK's generic
     # persistence seam - keyed by a plugin's ALREADY-namespaced node kind
@@ -515,6 +517,7 @@ class SceneDocument(
         self.unrestored_node_count = 0
         self.branch_index_sources.clear()
         self.graph_runs.clear()
+        self.investigation = None
         self.graph_run_epoch = uuid.uuid4()
         # ADR-010 stage 10.1: undo history does NOT survive a session load.
         # Every command in it references node/edge ids from the document
@@ -1138,6 +1141,7 @@ class SceneDocument(
             "canRedo": self.can_redo(),
             "undoLabel": self.undo_label(),
             "redoLabel": self.redo_label(),
+            "investigation": investigation_payload(self),
         }
 
     def scene_payload(self) -> dict[str, Any]:

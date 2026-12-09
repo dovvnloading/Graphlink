@@ -59,6 +59,15 @@ class Classified:
 
 
 CLASSIFICATION: tuple[Classified, ...] = (
+    Classified("scene", "startInvestigation", "A", "content: starts an investigation or revises its question and criteria"),
+    Classified("scene", "setInvestigationItem", "A", "content: assigns a semantic role and source reference to a canvas item"),
+    Classified("scene", "addInvestigationNote", "A", "content: creates an investigation note and its role together"),
+    Classified("scene", "removeInvestigationItem", "A", "content: removes an annotation and its semantic relationships"),
+    Classified("scene", "addInvestigationLink", "A", "content: adds an explicit evidence relationship, without execution"),
+    Classified("scene", "removeInvestigationLink", "A", "content: removes an evidence relationship and invalidates dependent review"),
+    Classified("scene", "reviewInvestigationItem", "A", "content: captures an explicit human review against current inputs"),
+    Classified("scene", "getInvestigation", "B", "read-only: computes the investigation and changed-input view"),
+    Classified("scene", "exportInvestigation", "B", "read-only: returns a report with current content and captured review inputs"),
     Classified("scene", "workflowLibrary", "B", "Global library actions do not edit the canvas."),
     Classified("scene", "mutateWorkflowNode", "A", "Placement, configuration, upgrade and unpack are undoable."),
     # -- backend/app.py (system) --------------------------------------------

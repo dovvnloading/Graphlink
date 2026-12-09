@@ -52,11 +52,13 @@ class BuilderDispatchOps(DispatcherParts):
             from backend.builder import register_builder_control_tools
             from backend.tools import ToolRegistry
             from backend.tools_graph import register_graph_tools, register_run_node_tool
+            from backend.tools_investigation import register_investigation_tools
             from backend.tools_knowledge import register_knowledge_tools
             from backend.tools_fal import register_fal_tools
 
             registry = ToolRegistry()
             register_graph_tools(registry, document, self._settings_manager)
+            register_investigation_tools(registry, document)
             register_run_node_tool(registry, document, self)
             # SECURITY-FIX: document scopes knowledge.search to THIS
             # session's own current workspace - see that tool's own

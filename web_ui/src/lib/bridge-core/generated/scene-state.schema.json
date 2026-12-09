@@ -59,6 +59,237 @@
     "hasSavedChat": {
       "type": "boolean"
     },
+    "investigation": {
+      "additionalProperties": false,
+      "properties": {
+        "affectedNodeIds": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "items": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "blockedReasons": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "changedNodeIds": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "contentPreview": {
+                "type": "string"
+              },
+              "currentFingerprint": {
+                "type": "string"
+              },
+              "missingNodeIds": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "nodeId": {
+                "type": "string"
+              },
+              "reviewHistory": {
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "contentSnapshot": {
+                      "type": "string"
+                    },
+                    "contentTruncated": {
+                      "type": "boolean"
+                    },
+                    "fingerprint": {
+                      "type": "string"
+                    },
+                    "inputSnapshots": {
+                      "items": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "contentSnapshot": {
+                            "type": "string"
+                          },
+                          "contentTruncated": {
+                            "type": "boolean"
+                          },
+                          "fingerprint": {
+                            "type": "string"
+                          },
+                          "nodeId": {
+                            "type": "string"
+                          },
+                          "sourceExcerpt": {
+                            "type": "string"
+                          },
+                          "sourceLabel": {
+                            "type": "string"
+                          },
+                          "sourceUrl": {
+                            "type": "string"
+                          },
+                          "title": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "nodeId",
+                          "title",
+                          "fingerprint",
+                          "contentSnapshot",
+                          "contentTruncated",
+                          "sourceLabel",
+                          "sourceUrl",
+                          "sourceExcerpt"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "note": {
+                      "type": "string"
+                    },
+                    "reviewedAt": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "reviewedAt",
+                    "note",
+                    "fingerprint",
+                    "contentSnapshot",
+                    "contentTruncated",
+                    "inputSnapshots"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "reviewNote": {
+                "type": "string"
+              },
+              "reviewStatus": {
+                "enum": [
+                  "unreviewed",
+                  "current",
+                  "needs_review"
+                ],
+                "type": "string"
+              },
+              "reviewedAt": {
+                "type": "string"
+              },
+              "role": {
+                "enum": [
+                  "question",
+                  "hypothesis",
+                  "assumption",
+                  "evidence",
+                  "experiment",
+                  "claim",
+                  "conclusion"
+                ],
+                "type": "string"
+              },
+              "sourceExcerpt": {
+                "type": "string"
+              },
+              "sourceLabel": {
+                "type": "string"
+              },
+              "sourceUrl": {
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "nodeId",
+              "role",
+              "title",
+              "contentPreview",
+              "sourceLabel",
+              "sourceUrl",
+              "sourceExcerpt",
+              "reviewStatus",
+              "changedNodeIds",
+              "missingNodeIds",
+              "reviewedAt",
+              "reviewNote",
+              "currentFingerprint",
+              "blockedReasons",
+              "reviewHistory"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "links": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "relation": {
+                "enum": [
+                  "supports",
+                  "contradicts",
+                  "depends_on",
+                  "tests"
+                ],
+                "type": "string"
+              },
+              "sourceId": {
+                "type": "string"
+              },
+              "targetId": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "sourceId",
+              "targetId",
+              "relation"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "question": {
+          "type": "string"
+        },
+        "runnableNodeIds": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "successCriteria": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "question",
+        "successCriteria",
+        "items",
+        "links",
+        "affectedNodeIds",
+        "runnableNodeIds"
+      ],
+      "type": "object"
+    },
     "minCompatibleSchemaVersion": {
       "type": "integer"
     },

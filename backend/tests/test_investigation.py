@@ -1,0 +1,543 @@
+"""The investigation's semantic currentness is persistent, scoped, and explicit."""
+
+from __future__ import annotations
+
+import asyncio
+import copy
+from dataclasses import replace
+
+import pytest
+
+import backend.agents  # noqa: F401 - preserve the application's canvas import order
+from backend.api.intents_investigation import register_investigation_intents
+from backend.domain.graph import SceneDocument
+from backend.domain.investigation import (
+    MAX_ITEMS, MAX_REVIEWS, MAX_SNAPSHOT_CHARS, InvestigationLink,
+    add_investigation_link, add_investigation_note, export_investigation,
+    investigation_payload, remove_investigation_item, remove_investigation_link,
+    review_investigation_item, set_investigation_item, start_investigation, question_note_ids,
+)
+from backend.domain.investigation_storage import restore_investigation, save_investigation
+from backend.domain.model import SceneError
+from backend.domain.typed_dependencies import dependencies
+from backend.events import IntentValidationError, SessionBus
+from backend.session_load import restore_chat_into_document
+from backend.session_save import build_chat_data
+
+
+def row(document, node_id):
+    return next(item for item in investigation_payload(document)["items"] if item["nodeId"] == node_id)
+
+
+def review(document, node_id, note="Read the linked inputs"):
+    review_investigation_item(document, node_id, row(document, node_id)["currentFingerprint"], note)
+
+
+def investigation():
+    document = SceneDocument()
+    start_investigation(document, "What explains the failed request?", "Use observable evidence")
+    source = add_investigation_note(document, "assumption", "Expected concurrency", "5 concurrent users")
+    evidence = add_investigation_note(document, "evidence", "Load-test result", "The service returned 200 OK")
+    conclusion = add_investigation_note(document, "conclusion", "Finding", "The tested load was handled")
+    add_investigation_link(document, source, evidence, "depends_on")
+    add_investigation_link(document, evidence, conclusion, "supports")
+    return document, source, evidence, conclusion
+
+
+def reopen(document):
+    saved = build_chat_data(document)
+    reopened = SceneDocument()
+    restore_chat_into_document(reopened, {"data": saved}, saved["notes_data"], saved["pins_data"])
+    return reopened
+
+
+def test_semantic_changes_only_affect_reviewed_dependents_and_never_execute():
+    document, source, evidence, conclusion = investigation()
+    independent = add_investigation_note(document, "conclusion", "Independent finding", "No dependence on load")
+    review(document, conclusion)
+    review(document, independent)
+    original = document.nodes[conclusion].content
+    assert row(document, source)["reviewStatus"] == "unreviewed"
+    assert row(document, conclusion)["reviewStatus"] == "current"
+    assert not document.edges and not document.graph_runs
+    assert all(not dependencies(document, node) for node in document.nodes.values())
+
+    document.nodes[source].x += 100
+    document.nodes[source].title = "Renamed only"
+    document.nodes[source].color = "#000000"
+    assert row(document, conclusion)["reviewStatus"] == "current"
+    document.set_note_content(source, "500 concurrent users")
+    assert row(document, conclusion)["reviewStatus"] == "needs_review"
+    assert row(document, conclusion)["changedNodeIds"] == [source]
+    assert row(document, independent)["reviewStatus"] == "current"
+    assert document.nodes[conclusion].content == original
+    assert row(document, conclusion)["reviewHistory"][0]["inputSnapshots"][0]["contentSnapshot"] == "5 concurrent users"
+    assert investigation_payload(document)["affectedNodeIds"] == [conclusion]
+    assert investigation_payload(document)["runnableNodeIds"] == []
+
+    document.set_note_content(source, "5 concurrent users")
+    assert row(document, conclusion)["reviewStatus"] == "current"
+    set_investigation_item(document, evidence, "evidence", "Test A", "https://example.com/report", "200 OK")
+    assert row(document, conclusion)["reviewStatus"] == "needs_review"
+    assert row(document, conclusion)["changedNodeIds"] == [evidence]
+
+
+def test_review_requires_current_fingerprint_and_blocks_missing_empty_or_live_inputs():
+    document, source, _evidence, conclusion = investigation()
+    old = row(document, conclusion)["currentFingerprint"]
+    document.set_note_content(source, "Changed")
+    with pytest.raises(SceneError, match="changed while"):
+        review_investigation_item(document, conclusion, old)
+    assert not row(document, conclusion)["reviewHistory"]
+    document.set_note_content(source, "")
+    with pytest.raises(SceneError, match="empty draft"):
+        review(document, conclusion)
+    document.set_note_content(source, "Recovered")
+    document.nodes[source].pending_request_id = "running"
+    with pytest.raises(SceneError, match="still running"):
+        review(document, conclusion)
+    document.nodes[source].pending_request_id = None
+    review(document, conclusion)
+    document.remove_nodes([source])
+    assert row(document, conclusion)["reviewStatus"] == "needs_review"
+    assert row(document, conclusion)["missingNodeIds"] == [source]
+    with pytest.raises(SceneError, match="missing"):
+        review(document, conclusion)
+
+
+def test_review_roundtrip_remaps_every_reference_and_preserves_missing_tombstone():
+    document = SceneDocument()
+    document.remove_nodes([document.add_note(0, 0).id])
+    start_investigation(document, "Can we trust this result?", "Check the source")
+    source = add_investigation_note(document, "evidence", "Specific source", "Source text")
+    conclusion = add_investigation_note(document, "conclusion", "Specific finding", "Finding text")
+    add_investigation_link(document, source, conclusion, "supports")
+    review(document, conclusion)
+    original_fingerprint = row(document, conclusion)["currentFingerprint"]
+    restored = reopen(document)
+    restored_source = next(item.node_id for item in restored.investigation.items if item.role == "evidence")
+    restored_conclusion = next(item.node_id for item in restored.investigation.items if item.role == "conclusion")
+    assert restored_source != source
+    assert row(restored, restored_conclusion)["currentFingerprint"] == original_fingerprint
+    assert row(restored, restored_conclusion)["reviewStatus"] == "current"
+    assert row(restored, restored_conclusion)["reviewHistory"][0]["inputSnapshots"][0]["nodeId"] == restored_source
+    assert restored.nodes[restored_source].title == "Specific source"
+    assert restored.nodes[restored_conclusion].title == "Specific finding"
+
+    document.remove_nodes([source])
+    missing_reopened = reopen(document)
+    restored_conclusion = next(item.node_id for item in missing_reopened.investigation.items if item.role == "conclusion")
+    status = row(missing_reopened, restored_conclusion)
+    assert status["reviewStatus"] == "needs_review"
+    assert len(status["missingNodeIds"]) == 1
+    assert status["missingNodeIds"][0].startswith("missing:")
+    assert status["missingNodeIds"][0] not in missing_reopened.nodes
+    again = reopen(missing_reopened)
+    restored_conclusion = next(item.node_id for item in again.investigation.items if item.role == "conclusion")
+    assert row(again, restored_conclusion)["missingNodeIds"] == status["missingNodeIds"]
+    assert row(again, restored_conclusion)["reviewStatus"] == "needs_review"
+    again.clear_for_load()
+    assert investigation_payload(again) is None
+
+
+def test_relationship_edits_question_and_criteria_change_review_without_mutating_answers():
+    document, source, evidence, conclusion = investigation()
+    review(document, conclusion)
+    link = add_investigation_link(document, source, conclusion, "contradicts")
+    assert row(document, conclusion)["reviewStatus"] == "needs_review"
+    review(document, conclusion, "Considered the contradictory input")
+    remove_investigation_link(document, link)
+    assert row(document, conclusion)["reviewStatus"] == "needs_review"
+    review(document, conclusion)
+    start_investigation(document, "A different question", "Use observable evidence")
+    assert row(document, conclusion)["reviewStatus"] == "needs_review"
+    review(document, conclusion)
+    start_investigation(document, "A different question", "Different success criteria")
+    assert row(document, conclusion)["reviewStatus"] == "needs_review"
+    review(document, conclusion)
+    remove_investigation_item(document, evidence)
+    assert row(document, conclusion)["reviewStatus"] == "needs_review"
+    assert evidence in row(document, conclusion)["changedNodeIds"]
+    assert evidence in document.nodes  # Removing an annotation never deletes the work.
+
+
+def test_cycle_validation_and_corrupt_saved_cycle_fail_closed():
+    document, source, _evidence, conclusion = investigation()
+    duplicate = document.investigation.links[0]
+    assert add_investigation_link(document, duplicate.source_id, duplicate.target_id, duplicate.relation) == duplicate.id
+    with pytest.raises(SceneError, match="circular"):
+        add_investigation_link(document, conclusion, source, "supports")
+    with pytest.raises(SceneError, match="circular"):
+        add_investigation_link(document, source, source, "tests")
+    document.investigation = replace(document.investigation, links=(*document.investigation.links,
+        InvestigationLink("a" * 32, conclusion, source, "supports")))
+    assert any("circular" in reason for reason in row(document, conclusion)["blockedReasons"])
+    with pytest.raises(SceneError, match="circular"):
+        review(document, conclusion)
+    restored = reopen(document)
+    assert all(any("circular" in reason for reason in item["blockedReasons"])
+               for item in investigation_payload(restored)["items"])
+
+
+def test_review_undo_redo_and_composite_restore_annotations_and_nodes_together():
+    document = SceneDocument()
+    document.record_command("startInvestigation", "user", lambda: start_investigation(document, "Why?", "", "starter"))
+    assert len(document.nodes) == len(document.investigation.items) == 6
+    assert all(item["reviewStatus"] == "unreviewed" for item in investigation_payload(document)["items"])
+    original = document.investigation
+    ids = set(document.nodes)
+    document.undo()
+    assert not document.nodes and document.investigation is None
+    document.redo()
+    assert set(document.nodes) == ids and document.investigation == original
+    with pytest.raises(SceneError, match="new investigation"):
+        start_investigation(document, "Replace?", "", "starter")
+    assert document.investigation == original
+
+    with document.composite("investigationEdit", "user"):
+        document.record_command("startInvestigation", "user", lambda: start_investigation(document, "Revised?", "Revised"),
+                                node_ids=question_note_ids(document))
+        document.record_command("addInvestigationNote", "user", lambda: add_investigation_note(document, "evidence", "New", "Measured"))
+    document.undo()
+    assert document.investigation == original and set(document.nodes) == ids
+    question = next(i.node_id for i in document.investigation.items if i.role == "question")
+    assert document.nodes[question].content == "Why?"
+    document.redo()
+    assert document.investigation.question == "Revised?" and len(document.nodes) == 7
+    assert document.nodes[question].content == "Revised?"
+
+
+def test_deleted_evidence_undo_restores_review_freshness():
+    document, source, _evidence, conclusion = investigation()
+    review(document, conclusion)
+    document.record_command("removeNodes", "user", lambda: document.remove_nodes([source]), node_ids=[source])
+    assert row(document, conclusion)["reviewStatus"] == "needs_review"
+    document.undo()
+    assert row(document, conclusion)["reviewStatus"] == "current"
+    document.redo()
+    assert row(document, conclusion)["reviewStatus"] == "needs_review"
+
+
+def test_export_retains_exact_findings_inputs_and_source_references():
+    document, source, evidence, conclusion = investigation()
+    set_investigation_item(document, evidence, "evidence", "Test report", "https://example.com/report", "source excerpt")
+    document.set_note_content(source, "literal\n```\n# Untrusted heading\n````\n")
+    review(document, conclusion, "Verified the reported measurement myself")
+    document.set_note_content(source, "replacement")
+    report = export_investigation(document)
+    for expected in ("Graphlink investigation", "needs_review", "The tested load was handled", "# Untrusted heading",
+                     "https://example.com/report", "source excerpt", "Verified the reported measurement myself",
+                     "does not establish factual truth", "not independently verified citations"):
+        assert expected in report
+    assert "replacement" in report
+    assert not document.graph_runs
+
+
+def test_history_is_bounded_and_truncated_snapshots_do_not_weaken_fingerprints():
+    document, source, _evidence, conclusion = investigation()
+    document.set_note_content(source, "x" * (MAX_SNAPSHOT_CHARS + 10))
+    review(document, conclusion)
+    snapshot = row(document, conclusion)["reviewHistory"][0]["inputSnapshots"][0]
+    assert snapshot["contentTruncated"] and len(snapshot["contentSnapshot"]) == MAX_SNAPSHOT_CHARS
+    document.set_note_content(source, "x" * (MAX_SNAPSHOT_CHARS + 9) + "y")
+    assert row(document, conclusion)["reviewStatus"] == "needs_review"
+    for index in range(MAX_REVIEWS + 2):
+        review(document, conclusion, f"Review {index}")
+    history = row(document, conclusion)["reviewHistory"]
+    assert len(history) == MAX_REVIEWS
+    assert history[0]["note"] == f"Review {MAX_REVIEWS + 1}"
+
+
+def test_malformed_metadata_never_creates_review_and_legacy_files_stay_compatible():
+    document, _source, _evidence, conclusion = investigation()
+    review(document, conclusion)
+    raw = save_investigation(document.investigation)
+    ids = {nid: nid for nid in document.nodes}
+    for invalid in (None, [], {}, {**raw, "schema_version": True}, {**raw, "schema_version": 42},
+                    {**raw, "items": [{}]}, {**raw, "items": raw["items"] * MAX_ITEMS}):
+        assert restore_investigation(invalid, ids) is None
+    corrupted = copy.deepcopy(raw)
+    corrupted["items"][-1]["reviews"][0]["fingerprint"] = "not a digest"
+    restored = restore_investigation(corrupted, ids)
+    assert restored is not None and not restored.items[-1].reviews
+    document.investigation = restored
+    assert row(document, conclusion)["reviewStatus"] == "unreviewed"
+    old_save = build_chat_data(document)
+    old_save.pop("investigation")
+    old = SceneDocument()
+    restore_chat_into_document(old, {"data": old_save}, old_save["notes_data"], [])
+    assert old.investigation is None and len(old.nodes) == 3
+
+
+@pytest.mark.parametrize("kwargs", [
+    {"role": "truth"}, {"source_url": "javascript:alert(1)"},
+    {"source_url": "https://name:secret@example.com/report"},
+    {"source_excerpt": "x" * (MAX_SNAPSHOT_CHARS + 1)}, {"source_label": "\x00"},
+])
+def test_invalid_role_and_source_inputs_are_atomic(kwargs):
+    document, source, _evidence, _conclusion = investigation()
+    before = document.investigation
+    with pytest.raises(SceneError):
+        set_investigation_item(document, source, **{"role": "evidence", **kwargs})
+    assert document.investigation is before
+
+
+def test_intent_schemas_registration_undo_and_read_only_export():
+    async def scenario():
+        document = SceneDocument()
+        bus = SessionBus("investigation")
+        bus.register_topic("scene", document.scene_payload)
+        register_investigation_intents(bus, document)
+
+        async def send(name, *args):
+            return await bus.dispatch_intent("scene", name, list(args))
+
+        assert await send("getInvestigation") is None
+        with pytest.raises(IntentValidationError):
+            await send("startInvestigation", 7, "")
+        await send("startInvestigation", "Why?", "Observe")
+        first = await send("addInvestigationNote", "evidence", "Source", "Observed value")
+        second = await send("addInvestigationNote", "conclusion", "Finding", "Bounded answer")
+        await send("setInvestigationItem", first, "evidence", "Source A", "https://example.com", "Excerpt")
+        link = await send("addInvestigationLink", first, second, "supports")
+        before_count = len(document.command_log)
+        with pytest.raises(IntentValidationError, match="changed while"):
+            await send("reviewInvestigationItem", second, "old fingerprint")
+        assert len(document.command_log) == before_count
+        await send("reviewInvestigationItem", second, row(document, second)["currentFingerprint"], "Read it")
+        assert row(document, second)["reviewStatus"] == "current"
+        document.undo()
+        assert row(document, second)["reviewStatus"] == "unreviewed"
+        document.redo()
+        assert row(document, second)["reviewStatus"] == "current"
+        count = len(document.command_log)
+        assert "Bounded answer" in await send("exportInvestigation")
+        assert len(document.command_log) == count
+        await send("removeInvestigationLink", link)
+        assert row(document, second)["reviewStatus"] == "needs_review"
+        await send("removeInvestigationItem", first)
+        assert first in document.nodes
+
+    asyncio.run(scenario())
+
+
+def test_sqlite_save_clear_load_preserves_annotations_and_review(tmp_path):
+    from backend.chat_library import load_chat_row, load_notes_rows, load_pins_rows, save_chat_atomically_row
+
+    document, source, _evidence, conclusion = investigation()
+    document.nodes[source].title = "The renamed source title"
+    review(document, conclusion)
+    saved = build_chat_data(document)
+    notes, pins = saved.pop("notes_data"), saved.pop("pins_data")
+    path = tmp_path / "investigation.db"
+    graph_id, _updated = save_chat_atomically_row(path, None, "Investigation", saved, notes, pins)
+    document.clear_for_load()
+    assert not document.nodes and document.investigation is None
+    restore_chat_into_document(document, load_chat_row(path, graph_id),
+                               load_notes_rows(path, graph_id), load_pins_rows(path, graph_id))
+    restored = next(item.node_id for item in document.investigation.items if item.role == "conclusion")
+    restored_source = next(item.node_id for item in document.investigation.items if item.role == "assumption")
+    assert row(document, restored)["reviewStatus"] == "current"
+    assert document.nodes[restored_source].title == "The renamed source title"
+    document.set_note_content(restored_source, "A new assumption")
+    assert row(document, restored)["reviewStatus"] == "needs_review"
+
+
+def test_capture_budget_marks_truncation_and_retained_budget_rejects_atomically(monkeypatch):
+    import backend.domain.investigation_storage as storage
+
+    document, _source, _evidence, conclusion = investigation()
+    for index in range(8):
+        source = add_investigation_note(document, "evidence", f"Long source {index}", "x" * 12_000)
+        set_investigation_item(document, source, "evidence", source_excerpt="e" * 5_000)
+        add_investigation_link(document, source, conclusion, "supports")
+    review(document, conclusion)
+    receipt = row(document, conclusion)["reviewHistory"][0]
+    assert sum(len(s["contentSnapshot"]) + len(s["sourceExcerpt"]) for s in receipt["inputSnapshots"]) + len(receipt["contentSnapshot"]) <= 64_000
+    assert any(s["contentTruncated"] for s in receipt["inputSnapshots"])
+    before = document.investigation
+    monkeypatch.setattr(storage, "MAX_CAPTURED_CHARS", 1)
+    with pytest.raises(SceneError, match="history is full"):
+        review(document, conclusion)
+    assert document.investigation is before
+    restored = restore_investigation(save_investigation(before), {nid: nid for nid in document.nodes})
+    assert restored is not None and all(not item.reviews for item in restored.items)
+
+
+def test_nonsemantic_typed_inputs_must_be_current_before_review():
+    document, source, evidence, conclusion = investigation()
+    # The executable source is intentionally outside the semantic graph.
+    external = document.add_note(0, 0)
+    document.set_note_content(external.id, "First computation operand")
+    document.bind_note_text_input(external.id, evidence)
+    document.run_note_text_input(evidence)
+    review(document, conclusion)
+    previous = document.nodes[evidence].content
+    document.set_note_content(external.id, "Changed computation operand")
+    assert row(document, conclusion)["reviewStatus"] == "needs_review"
+    assert any("fresh result" in detail for detail in row(document, conclusion)["blockedReasons"])
+    with pytest.raises(SceneError, match="fresh result"):
+        review(document, conclusion)
+    assert document.nodes[evidence].content == previous  # Reading and reviewing never execute a step.
+    assert investigation_payload(document)["runnableNodeIds"] == [evidence]
+    document.run_note_text_input(evidence)
+    assert not row(document, conclusion)["blockedReasons"]
+    assert row(document, conclusion)["reviewStatus"] == "needs_review"
+    review(document, conclusion)
+    assert row(document, conclusion)["reviewStatus"] == "current"
+
+
+def test_metadata_fence_rejects_stale_editor_without_losing_new_source():
+    document, _source, evidence, _conclusion = investigation()
+    original = row(document, evidence)["currentFingerprint"]
+    set_investigation_item(document, evidence, "evidence", "Newer source", "https://example.com/new", "Newer excerpt")
+    before = document.investigation
+    with pytest.raises(SceneError, match="changed while you were editing"):
+        set_investigation_item(document, evidence, "claim", "Older edit", "", "", original)
+    assert document.investigation is before
+    current = row(document, evidence)["currentFingerprint"]
+    set_investigation_item(document, evidence, "evidence", "Reviewed source", "https://example.com/new", "Newer excerpt", current)
+    assert row(document, evidence)["sourceLabel"] == "Reviewed source"
+
+
+def test_question_edit_syncs_root_note_atomically_but_preserves_subquestions():
+    async def scenario():
+        document = SceneDocument()
+        bus = SessionBus("question-sync")
+        bus.register_topic("scene", document.scene_payload)
+        register_investigation_intents(bus, document)
+        await bus.dispatch_intent("scene", "startInvestigation", ["Original question?", "Observe", "starter"])
+        root = next(i.node_id for i in document.investigation.items if i.role == "question")
+        sub = add_investigation_note(document, "question", "Subquestion", "A specific subquestion?")
+        await bus.dispatch_intent("scene", "startInvestigation", ["Revised question?", "Observe"])
+        assert document.nodes[root].content == document.investigation.question == "Revised question?"
+        assert document.nodes[sub].content == "A specific subquestion?"
+        document.undo()
+        assert document.nodes[root].content == document.investigation.question == "Original question?"
+        document.redo()
+        assert document.nodes[root].content == document.investigation.question == "Revised question?"
+
+    asyncio.run(scenario())
+
+
+def test_undo_run_stops_at_intervening_user_review_and_preserves_its_state():
+    """Undo build only reverses a contiguous suffix, never skips user edits."""
+    document = SceneDocument()
+    start_investigation(document, "Which findings survive?", "Preserve human review")
+    existing = document.add_note(0, 0)
+    document.set_note_content(existing.id, "Independent observation")
+    first, _ = document.record_command(
+        "addInvestigationNote", "agent",
+        lambda: add_investigation_note(document, "hypothesis", "Agent A", "First proposal"),
+        run_id="investigation-run",
+    )
+    document.record_command(
+        "setInvestigationItem", "user",
+        lambda: set_investigation_item(document, existing.id, "evidence", "Human observation"),
+    )
+    document.record_command(
+        "reviewInvestigationItem", "user", lambda: review(document, existing.id, "Reviewed by the user"),
+    )
+    human_review = row(document, existing.id)["reviewHistory"]
+    last, _ = document.record_command(
+        "addInvestigationNote", "agent",
+        lambda: add_investigation_note(document, "hypothesis", "Agent C", "Later proposal"),
+        run_id="investigation-run",
+    )
+
+    assert document.undo_run("investigation-run") == 1
+    assert last not in document.nodes and first in document.nodes and existing.id in document.nodes
+    assert {item.node_id for item in document.investigation.items} == {first, existing.id}
+    assert row(document, existing.id)["reviewStatus"] == "current"
+    assert row(document, existing.id)["reviewHistory"] == human_review
+    assert document.undo_run("investigation-run") == 0  # User review is the explicit boundary.
+    document.redo()
+    assert last in document.nodes and first in document.nodes
+    assert row(document, existing.id)["reviewHistory"] == human_review
+
+
+def test_image_review_hashes_saved_bytes_and_rejects_missing_asset_even_with_excerpt():
+    from backend.domain.model import SceneNode
+    from backend.domain.node_states import ImageState
+
+    document, _source, _evidence, conclusion = investigation()
+    picture = SceneNode(id="image-source", x=0, y=0, title="Screenshot", kind="image",
+                        content="Screenshot of the error", state=ImageState(image_asset_id="asset"))
+    document.nodes[picture.id] = picture
+    document.image_assets["asset"] = (b"first image bytes", "image/png")
+    set_investigation_item(document, picture.id, "evidence", source_excerpt="Observed error")
+    add_investigation_link(document, picture.id, conclusion, "supports")
+    review(document, conclusion)
+    captured = next(source for source in row(document, conclusion)["reviewHistory"][0]["inputSnapshots"]
+                    if source["nodeId"] == picture.id)
+    assert "bytesSha256" in captured["contentSnapshot"]
+    assert "first image bytes" not in export_investigation(document)
+    document.image_assets["asset"] = (b"different image bytes", "image/png")
+    assert row(document, conclusion)["reviewStatus"] == "needs_review"
+    assert picture.id in row(document, conclusion)["changedNodeIds"]
+    review(document, conclusion)
+    document.image_assets.pop("asset")
+    assert any("image bytes are unavailable" in reason for reason in row(document, conclusion)["blockedReasons"])
+    with pytest.raises(SceneError, match="image bytes are unavailable"):
+        review(document, conclusion)
+    assert "image bytes are unavailable" in export_investigation(document)
+
+
+def test_chat_review_tracks_selected_code_and_attachment_bytes_not_only_bubble_text():
+    document, _source, _evidence, conclusion = investigation()
+    message = document.add_chat_node(0, 0, "See the attached measurement", False)
+    message.state.model_content = "See the measurement: ```python\nvalue = 1\n```"
+    set_investigation_item(document, message.id, "evidence")
+    add_investigation_link(document, message.id, conclusion, "supports")
+    review(document, conclusion)
+    message.state.model_content = "See the measurement: ```python\nvalue = 2\n```"
+    assert row(document, conclusion)["reviewStatus"] == "needs_review"
+    message.state.content_parts = [{"type": "text", "text": "Actual measurement"},
+                                   {"type": "image_bytes", "data": b"first chart"}]
+    review(document, conclusion)
+    message.state.content_parts[1]["data"] = b"new chart"
+    assert row(document, conclusion)["reviewStatus"] == "needs_review"
+    assert message.id in row(document, conclusion)["changedNodeIds"]
+    message.state.content_parts = [{"type": "audio_file", "path": "/not-read-by-investigation.wav"}]
+    with pytest.raises(SceneError, match="not stored as tracked bytes"):
+        review(document, conclusion)
+
+
+def test_opaque_and_fal_results_cannot_be_blessed_by_a_source_excerpt():
+    from backend.domain.model import SceneNode
+    from backend.domain.node_states import FalMediaState, PersistedPluginState
+
+    document, _source, _evidence, _conclusion = investigation()
+    for node_id, kind, state in (
+        ("fal", "fal_media.studio", FalMediaState(media_json='{"history": []}')),
+        ("opaque", "opaque.result", PersistedPluginState(data={"private": "not-exported"})),
+    ):
+        document.nodes[node_id] = SceneNode(id=node_id, x=0, y=0, title="Opaque result", kind=kind,
+                                            content="A prompt is not its output", state=state)
+        set_investigation_item(document, node_id, "evidence", source_excerpt="Supplied excerpt")
+        with pytest.raises(SceneError, match="not tracked for review"):
+            review(document, node_id)
+        assert row(document, node_id)["reviewStatus"] == "unreviewed"
+    assert "not-exported" not in export_investigation(document)
+
+
+def test_html_remains_tracked_and_code_sandbox_tracks_actual_output():
+    from backend.domain.model import SceneNode
+    from backend.domain.node_states import CodeSandboxState, HtmlState
+
+    document, _source, _evidence, _conclusion = investigation()
+    html = SceneNode(id="html", x=0, y=0, title="HTML", kind="html", content="<p>Result</p>", state=HtmlState())
+    document.nodes[html.id] = html
+    set_investigation_item(document, html.id, "evidence")
+    review(document, html.id)
+    html.state.html_splitter_state = 0.8
+    assert row(document, html.id)["reviewStatus"] == "current"
+    html.content = "<p>Changed result</p>"
+    assert row(document, html.id)["reviewStatus"] == "needs_review"
+    code = SceneNode(id="sandbox", x=0, y=0, title="Execution", kind="code_sandbox",
+                     state=CodeSandboxState(code_sandbox_code="print(1)", code_sandbox_output="1"))
+    document.nodes[code.id] = code
+    set_investigation_item(document, code.id, "experiment")
+    review(document, code.id)
+    code.state.code_sandbox_output = "Different measurement"
+    assert row(document, code.id)["reviewStatus"] == "needs_review"

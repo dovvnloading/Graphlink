@@ -28,11 +28,14 @@ export function EmptyGraph({ store }: { store: SceneStore }) {
   const noModelReady = composerStore !== null && (!route.provider || !route.modelId);
   return (
     <section className="empty-graph" aria-label="Empty canvas">
-      <EmptyState icon="brand" size="lg" title="Start a graph"
-        body="Write a message, add a note, or open a saved chat."
+      <EmptyState icon="brand" size="lg" title="What do you want to figure out?"
+        body="Explore a question, connect the evidence, and see what changes when your assumptions do."
         actions={
           <>
-            <Button variant="primary" onClick={() => document.getElementById("composer-message-input")?.focus()}>
+            <Button variant="primary" iconStart="branch" onClick={() => overlays.open("investigation", "dialog")}>
+              Start an investigation
+            </Button>
+            <Button onClick={() => document.getElementById("composer-message-input")?.focus()}>
               Write a message
             </Button>
             <Button onClick={() => {

@@ -1,0 +1,166 @@
+import { readFile } from "node:fs/promises";
+import { expect, test, type Page } from "@playwright/test";
+import { gotoApp } from "./helpers";
+import { reopenSavedGraph } from "./table-workflow-helpers";
+
+async function openInvestigation(page: Page) {
+  await page.getByRole("button", { name: "Investigate", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Investigation", exact: true });
+  await expect(dialog).toBeVisible();
+  return dialog;
+}
+
+async function chooseTheme(page: Page, theme: "Dark" | "Light" | "Match system") {
+  await page.locator('[data-overlay-trigger="settings"]').click();
+  const settings = page.getByRole("dialog", { name: "Settings", exact: true });
+  await settings.getByRole("navigation", { name: "Settings sections" })
+    .getByRole("button", { name: "General", exact: true }).click();
+  await settings.getByRole("radio", { name: theme, exact: true }).click();
+  await page.keyboard.press("Escape");
+  await expect(settings).toBeHidden();
+}
+
+test("keeps a reviewed answer, flags changed evidence, reruns calculations and restores review history", async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await gotoApp(page);
+  await chooseTheme(page, "Dark");
+  const dialog = await openInvestigation(page);
+  await dialog.getByRole("button", { name: "Try a worked example", exact: true }).click();
+  await expect(dialog.getByRole("heading", { name: "Which option fits our monthly budget?", exact: true })).toBeVisible();
+  const detail = dialog.getByRole("region", { name: "Investigation item detail", exact: true });
+  const conclusion = dialog.getByRole("button", { name: "Conclusion: Provisional recommendation", exact: true });
+  const budget = dialog.getByRole("button", { name: "Assumption: Monthly budget", exact: true });
+
+  await conclusion.click();
+  await expect(detail.locator('[data-review-status="unreviewed"]')).toBeVisible();
+  await expect(detail).toContainText("Migrate totals $130/month");
+  await detail.getByRole("textbox", { name: "Review note", exact: true })
+    .fill("Compared recurring totals; migration effort and reliability remain unmeasured.");
+  await detail.getByRole("button", { name: "Record review", exact: true }).click();
+  await expect(detail.locator('[data-review-status="current"]')).toBeVisible();
+
+  // A separately reviewed item provides a control: a cost edit must not
+  // invalidate an unrelated budget simply because both belong to the graph.
+  await budget.click();
+  await detail.getByRole("textbox", { name: "Review note", exact: true })
+    .fill("The tutorial's budget assumption is $200 per month.");
+  await detail.getByRole("button", { name: "Record review", exact: true }).click();
+  await expect(detail.locator('[data-review-status="current"]')).toBeVisible();
+
+  await dialog.getByRole("button", { name: "Assumption: Illustrative monthly costs", exact: true }).click();
+  await detail.getByRole("button", { name: "Show on canvas", exact: true }).click();
+  await expect(dialog).toBeHidden();
+  const costs = page.locator(".react-flow__node-note").filter({
+    has: page.getByRole("columnheader", { name: "Component", exact: true }),
+  });
+  await costs.getByRole("button", { name: "Edit table", exact: true }).click();
+  await costs.getByRole("textbox", { name: "MonthlyUSD, row 3", exact: true }).fill("190");
+  await costs.getByRole("button", { name: "Save table", exact: true }).click();
+  await expect(costs.getByRole("table", { name: "Table data", exact: true }).getByRole("row").nth(3))
+    .toContainText("190");
+  await page.getByRole("button", { name: "Fit All", exact: true }).click();
+
+  await openInvestigation(page);
+  await conclusion.click();
+  await expect(detail.locator('[data-review-status="needs_review"]')).toBeVisible();
+  await expect(detail).toContainText("Migrate totals $130/month");
+  const changes = detail.getByRole("region", { name: "Changed inputs", exact: true });
+  await changes.getByRole("button", { name: "Illustrative monthly costs", exact: true }).click();
+  await expect(changes).toContainText("Migrate,Hosting,90");
+  await expect(changes).toContainText("Migrate,Hosting,190");
+  const darkImage = testInfo.outputPath("investigation-changed-inputs-dark.png");
+  await page.screenshot({ path: darkImage });
+  await testInfo.attach("Changed evidence in dark theme", { path: darkImage, contentType: "image/png" });
+  await budget.click();
+  await expect(detail.locator('[data-review-status="current"]')).toBeVisible();
+
+  await page.keyboard.press("Escape");
+  await chooseTheme(page, "Light");
+  await openInvestigation(page);
+  await conclusion.click();
+  await changes.getByRole("button", { name: "Illustrative monthly costs", exact: true }).click();
+  const lightImage = testInfo.outputPath("investigation-changed-inputs-light.png");
+  await page.screenshot({ path: lightImage });
+  await testInfo.attach("Changed evidence in light theme", { path: lightImage, contentType: "image/png" });
+
+  // Fit the report itself before reading its rendered table. At Fit All's
+  // semantic zoom the canvas intentionally renders compact node summaries.
+  await dialog.getByRole("button", { name: "Evidence: Calculated cost comparison", exact: true }).click();
+  await detail.getByRole("button", { name: "Show on canvas", exact: true }).click();
+  await expect(dialog).toBeHidden();
+  const report = page.locator(".react-flow__node-artifact");
+  const migrateRow = report.locator(".artifact-node-document-content")
+    .getByRole("row").filter({ hasText: "Migrate" });
+  await expect(migrateRow.getByRole("cell", { name: "130", exact: true })).toBeAttached();
+  const beforeImage = testInfo.outputPath("investigation-calculation-before.png");
+  await page.screenshot({ path: beforeImage });
+  await testInfo.attach("Preserved calculation before rerun", { path: beforeImage, contentType: "image/png" });
+  await openInvestigation(page);
+  await conclusion.click();
+  await dialog.getByRole("button", { name: "Preview affected steps", exact: true }).click();
+  const runner = page.getByRole("dialog", { name: "Graph runner", exact: true });
+  await expect(runner).toBeVisible();
+  await runner.getByRole("button", { name: "Preview run", exact: true }).click();
+  const preview = runner.getByRole("region", { name: "Run preview", exact: true });
+  await expect(preview.getByRole("listitem")).toHaveCount(2);
+  await expect(migrateRow.getByRole("cell", { name: "130", exact: true })).toBeAttached();
+  await runner.getByRole("button", { name: "Run graph", exact: true }).click();
+  await expect(runner.getByRole("region", { name: "Latest run", exact: true }).getByRole("status"))
+    .toHaveText("Completed");
+  await expect(migrateRow.getByRole("cell", { name: "230", exact: true })).toBeAttached();
+  await page.keyboard.press("Escape");
+  await expect(runner).toBeHidden();
+  const afterImage = testInfo.outputPath("investigation-calculation-after.png");
+  await page.screenshot({ path: afterImage });
+  await testInfo.attach("Recomputed calculation with previous conclusion retained", { path: afterImage, contentType: "image/png" });
+
+  await openInvestigation(page);
+  await conclusion.click();
+  await expect(detail.locator('[data-review-status="needs_review"]')).toBeVisible();
+  await expect(detail).toContainText("Migrate totals $130/month");
+  await detail.getByRole("button", { name: "Edit text", exact: true }).click();
+  await detail.getByRole("textbox", { name: "Item content", exact: true })
+    .fill("Keep current costs $160/month and fits the $200 budget. Migrate now costs $230/month and exceeds it. These remain invented tutorial inputs.");
+  await detail.getByRole("button", { name: "Save text", exact: true }).click();
+  await detail.getByRole("textbox", { name: "Review note", exact: true })
+    .fill("Rechecked the recomputed report after the hosting assumption changed.");
+  await detail.getByRole("button", { name: "Record review", exact: true }).click();
+  await expect(detail.locator('[data-review-status="current"]')).toBeVisible();
+  await detail.getByRole("button", { name: "Review history (2)", exact: true }).click();
+  await expect(detail).toContainText("Migrate totals $130/month");
+  await expect(detail).toContainText("Migrate now costs $230/month");
+
+  const downloadPromise = page.waitForEvent("download");
+  await dialog.getByRole("button", { name: "Export report", exact: true }).click();
+  const download = await downloadPromise;
+  expect(download.suggestedFilename()).toMatch(/\.md$/);
+  const reportPath = await download.path();
+  expect(reportPath).toBeTruthy();
+  const markdown = await readFile(reportPath!, "utf8");
+  expect(markdown).toContain("Which option fits our monthly budget?");
+  expect(markdown).toContain("Migrate now costs $230/month");
+  expect(markdown).toContain("Compared recurring totals");
+
+  await page.keyboard.press("Escape");
+  await reopenSavedGraph(page);
+  await openInvestigation(page);
+  await conclusion.click();
+  await expect(detail.locator('[data-review-status="current"]')).toBeVisible();
+  await expect(detail).toContainText("Migrate now costs $230/month");
+  await expect(detail.getByRole("button", { name: "Review history (2)", exact: true })).toBeVisible();
+  await expect(detail.getByRole("region", { name: "Evidence relationships", exact: true }))
+    .toContainText("Calculated cost comparison supports Provisional recommendation");
+  await budget.click();
+  await expect(detail.locator('[data-review-status="current"]')).toBeVisible();
+
+  // Exercise the real dialog focus boundary and keyboard entry point.
+  await page.keyboard.press("Escape");
+  const opener = page.getByRole("button", { name: "Investigate", exact: true });
+  await expect(opener).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(dialog).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(opener).toBeFocused();
+  await chooseTheme(page, "Match system");
+});

@@ -217,6 +217,7 @@ from backend.harness.shell_isolation import normalize_execution_profile
 # from the domain package directly, as session_save.py does.
 from backend.domain.table_workflows import restore_table_data
 from backend.domain.graph_run_history import restore_graph_runs
+from backend.domain.investigation_storage import restore_investigation
 from backend.domain.node_states import (
     ARTIFACT_MAX_CHARS, ChartState, FrameState, NoteState, FalMediaState, ModelState, ModelTextBinding,
     NodeState, PersistedPluginState, PluginStateSnapshot, science_reference_or_none,
@@ -2505,6 +2506,11 @@ def _restore_chat_into_document(
                     if isinstance(saved_id, str) and saved_id:
                         by_payload_id[saved_id] = restored_id
     document.graph_runs = restore_graph_runs(chat_data.get("graph_runs"), by_payload_id)
+    document.investigation = restore_investigation(chat_data.get("investigation"), by_payload_id)
+    if document.investigation is not None:
+        for item in document.investigation.items:
+            if item.node_id in document.nodes:
+                document.nodes[item.node_id].title = item.title
 
     from graphlink_plugins.mcp_connect.core import remap_sources as remap_mcp_sources
     remap_mcp_sources(document, by_payload_id)

@@ -1,15 +1,19 @@
 # <img src="assets/branding/icon-h2-branch-chevron.svg" width="36" height="36" alt=""> Graphlink
 
-**A local-first desktop workspace for branching AI conversations.** Ask a question, fork a reply into two lines of inquiry, then bring their answers together. Each branch keeps its own conversation history. Notes, sources, code, charts, and model replies sit next to the question they came from.
+**Don’t just generate answers. Investigate them.**
 
-[Install Graphlink](#getting-started) · [Connect a model](#connect-a-model) · [Knowledge Library](#knowledge-library) · [Executable Workflows](#executable-workflows) · [MCP Connect](#mcp-connect) · [Build your first graph](#build-your-first-graph) · [Workspace agent guide](docs/WORKSPACE_AGENT.md) · [API providers](#api-providers) · [Developer guide](#development)
+Graphlink is a local-first AI investigation workbench. Explore competing hypotheses, connect evidence and assumptions to conclusions, and see which findings need review when an input changes. Keep the earlier answer, inspect what changed, and explicitly rerun the connected work you want to update.
+
+Branching conversations, source notes, code, charts, and executable workflows share one canvas. An investigation adds a question, success criteria, evidence relationships, and a human review history to that work. A reviewed conclusion means its recorded inputs are unchanged; it is not a guarantee that the conclusion is true.
+
+[Install Graphlink](#getting-started) · [Start an investigation](#start-an-investigation) · [Connect a model](#connect-a-model) · [Knowledge Library](#knowledge-library) · [Executable Workflows](#executable-workflows) · [MCP Connect](#mcp-connect) · [Build your first graph](#build-your-first-graph) · [Workspace agent guide](docs/WORKSPACE_AGENT.md) · [API providers](#api-providers) · [Developer guide](#development)
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/node-detail.png">
-  <img src="assets/screenshots/node-detail-light.png" alt="One incident question branches into three replies suggesting a database investigation, a response-path check, and a rollback.">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/investigations/changed-inputs-dark.png">
+  <img src="docs/assets/investigations/changed-inputs-light.png" alt="An investigation preserves its earlier conclusion and marks it for review beside the original and changed cost assumptions.">
 </picture>
 
-*In this example, a deploy pushed p99 latency from 180 ms to 1.4 s. Follow the database branch to see the query plan and the charts that verified the fix.* [View the full incident canvas](assets/screenshots/canvas-branching.png).
+*An input changes. The previous conclusion stays visible, and Graphlink shows the evidence that needs another look. This is the actual worked example with illustrative costs.* [Follow the investigation walkthrough](docs/INVESTIGATIONS.md).
 
 ## Getting started
 
@@ -46,6 +50,14 @@ python graphlink_desktop.py
 ```
 
 On first launch, choose **Load Sample Workspace** in the welcome wizard to explore a small graph without a model or API key. To send your own prompts, connect a model below. To reopen the app, run the last command again. Rebuild the frontend after updating its source.
+
+## Start an investigation
+
+Open **Investigate** and choose **Try a worked example**. The example compares two options against a $200 monthly budget using invented cost inputs, a real grouped table calculation and a report. Review the provisional conclusion, then change one hosting cost from $90 to $190. Graphlink marks the affected conclusion **Needs review**, keeps the previous recommendation visible, and lets you preview and rerun the affected calculations. The new total becomes $230 while the old conclusion remains available for you to revise.
+
+For your own work, enter a question and success criteria, create a guided structure or start blank, and assign roles to notes or existing canvas nodes. Link assumptions, experiments and evidence to the findings they influence. Record source excerpts and human reviews, ask Builder to investigate or challenge a conclusion, and export a Markdown report. Manual editing and the worked example need no model or API key.
+
+Investigation relationships track meaning; existing typed bindings determine what can execute. A **Reviewed · inputs unchanged** status records freshness against a human review, not factual correctness. [Investigation guide, worked example and limits](docs/INVESTIGATIONS.md).
 
 ## Connect a model
 

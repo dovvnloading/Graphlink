@@ -435,6 +435,60 @@ export interface ScenePinRow {
   y: number;
 }
 
+export interface InvestigationStateRow {
+  question: string;
+  successCriteria: string;
+  items: InvestigationItemRow[];
+  links: InvestigationLinkRow[];
+  affectedNodeIds: string[];
+  runnableNodeIds: string[];
+}
+
+export interface InvestigationItemRow {
+  nodeId: string;
+  role: "question" | "hypothesis" | "assumption" | "evidence" | "experiment" | "claim" | "conclusion";
+  title: string;
+  contentPreview: string;
+  sourceLabel: string;
+  sourceUrl: string;
+  sourceExcerpt: string;
+  reviewStatus: "unreviewed" | "current" | "needs_review";
+  changedNodeIds: string[];
+  missingNodeIds: string[];
+  reviewedAt: string;
+  reviewNote: string;
+  currentFingerprint: string;
+  blockedReasons: string[];
+  reviewHistory: InvestigationReviewRow[];
+}
+
+export interface InvestigationReviewRow {
+  reviewedAt: string;
+  note: string;
+  fingerprint: string;
+  contentSnapshot: string;
+  contentTruncated: boolean;
+  inputSnapshots: InvestigationInputSnapshotRow[];
+}
+
+export interface InvestigationInputSnapshotRow {
+  nodeId: string;
+  title: string;
+  fingerprint: string;
+  contentSnapshot: string;
+  contentTruncated: boolean;
+  sourceLabel: string;
+  sourceUrl: string;
+  sourceExcerpt: string;
+}
+
+export interface InvestigationLinkRow {
+  id: string;
+  sourceId: string;
+  targetId: string;
+  relation: "supports" | "contradicts" | "depends_on" | "tests";
+}
+
 export interface SceneState {
   schemaVersion: number;
   revision: number;
@@ -454,6 +508,7 @@ export interface SceneState {
   canRedo: boolean;
   undoLabel: string;
   redoLabel: string;
+  investigation?: InvestigationStateRow | null;
   minCompatibleSchemaVersion?: number | null;
 }
 
@@ -886,6 +941,60 @@ const SCENE_PIN_ROW_FIELDS: WireFields = [
   ["y", "n", 0],
 ];
 
+const INVESTIGATION_INPUT_SNAPSHOT_ROW_FIELDS: WireFields = [
+  ["nodeId", "s", 0],
+  ["title", "s", 0],
+  ["fingerprint", "s", 0],
+  ["contentSnapshot", "s", 0],
+  ["contentTruncated", "b", 0],
+  ["sourceLabel", "s", 0],
+  ["sourceUrl", "s", 0],
+  ["sourceExcerpt", "s", 0],
+];
+
+const INVESTIGATION_REVIEW_ROW_FIELDS: WireFields = [
+  ["reviewedAt", "s", 0],
+  ["note", "s", 0],
+  ["fingerprint", "s", 0],
+  ["contentSnapshot", "s", 0],
+  ["contentTruncated", "b", 0],
+  ["inputSnapshots", { a: { o: INVESTIGATION_INPUT_SNAPSHOT_ROW_FIELDS } }, 0],
+];
+
+const INVESTIGATION_ITEM_ROW_FIELDS: WireFields = [
+  ["nodeId", "s", 0],
+  ["role", { e: ["question", "hypothesis", "assumption", "evidence", "experiment", "claim", "conclusion"] }, 0],
+  ["title", "s", 0],
+  ["contentPreview", "s", 0],
+  ["sourceLabel", "s", 0],
+  ["sourceUrl", "s", 0],
+  ["sourceExcerpt", "s", 0],
+  ["reviewStatus", { e: ["unreviewed", "current", "needs_review"] }, 0],
+  ["changedNodeIds", { a: "s" }, 0],
+  ["missingNodeIds", { a: "s" }, 0],
+  ["reviewedAt", "s", 0],
+  ["reviewNote", "s", 0],
+  ["currentFingerprint", "s", 0],
+  ["blockedReasons", { a: "s" }, 0],
+  ["reviewHistory", { a: { o: INVESTIGATION_REVIEW_ROW_FIELDS } }, 0],
+];
+
+const INVESTIGATION_LINK_ROW_FIELDS: WireFields = [
+  ["id", "s", 0],
+  ["sourceId", "s", 0],
+  ["targetId", "s", 0],
+  ["relation", { e: ["supports", "contradicts", "depends_on", "tests"] }, 0],
+];
+
+const INVESTIGATION_STATE_ROW_FIELDS: WireFields = [
+  ["question", "s", 0],
+  ["successCriteria", "s", 0],
+  ["items", { a: { o: INVESTIGATION_ITEM_ROW_FIELDS } }, 0],
+  ["links", { a: { o: INVESTIGATION_LINK_ROW_FIELDS } }, 0],
+  ["affectedNodeIds", { a: "s" }, 0],
+  ["runnableNodeIds", { a: "s" }, 0],
+];
+
 const SCENE_STATE_FIELDS: WireFields = [
   ["schemaVersion", "n", 0],
   ["revision", "n", 0],
@@ -905,6 +1014,7 @@ const SCENE_STATE_FIELDS: WireFields = [
   ["canRedo", "b", 0],
   ["undoLabel", "s", 0],
   ["redoLabel", "s", 0],
+  ["investigation", { o: INVESTIGATION_STATE_ROW_FIELDS }, 1],
   ["minCompatibleSchemaVersion", "n", 1],
 ];
 

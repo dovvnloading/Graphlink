@@ -45,14 +45,14 @@ describe("AppBar (UI-14 kit migration)", () => {
   it("retains exact accessible names, grouping and the never-collapsible commands", () => {
     renderAppBar();
     const names = [
-      "Library", "Save", "Undo", "Redo", "Organize", "Pins", "View", "Plugins",
+      "Investigate", "Library", "Save", "Undo", "Redo", "Organize", "Pins", "View", "Plugins",
       "Global Search", "Knowledge", "Builder", "Agent", "Help and diagnostics",
       "Settings", "More toolbar actions",
     ];
     for (const name of names) {
       expect(screen.getByRole("button", { name })).toBeInTheDocument();
     }
-    for (const name of ["Library", "Save", "Settings"]) {
+    for (const name of ["Investigate", "Library", "Save", "Settings"]) {
       expect(screen.getByRole("button", { name }).closest(".appbar-group"))
         .not.toHaveClass("appbar-tier");
     }
@@ -88,7 +88,7 @@ describe("AppBar (UI-14 kit migration)", () => {
   it("Library, Pins and Settings reflect the overlay provider's real pressed state", async () => {
     const user = userEvent.setup();
     renderAppBar();
-    for (const name of ["Library", "Pins", "Settings"]) {
+    for (const name of ["Investigate", "Library", "Pins", "Settings"]) {
       const button = screen.getByRole("button", { name });
       expect(button).toHaveAttribute("aria-pressed", "false");
       await user.click(button);

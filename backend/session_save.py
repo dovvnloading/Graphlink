@@ -107,6 +107,7 @@ from typing import Any
 
 from backend.canvas import SceneDocument, SceneNode, _content_codec
 from backend.domain.node_access import with_state
+from backend.domain.investigation_storage import save_investigation
 from backend.domain.table_workflows import saved_table_output, table_output
 from backend.domain.node_states import (
     ArtifactState,
@@ -1263,6 +1264,7 @@ def _build_chat_data(
         # _migrate_chat_versions backfills version-1/legacy nodes in memory,
         # without rewriting anyone's saved graph until their next save.
         "schema_version": 2,
+        "investigation": save_investigation(document.investigation, document.nodes),
         "nodes": node_payloads,
         # Only non-chat nodes CREATED with dependency capture get a
         # baseline; old graphs' derived nodes have no entry and remain
