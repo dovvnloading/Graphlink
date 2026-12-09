@@ -6,7 +6,8 @@ Some tokens, icons and components listed here are introduced progressively. Unti
 
 ## 1. Identity
 
-- **Graphite monochrome.** The UI is deliberately monochrome. No new hues anywhere.
+- **Graphite chrome, expressive content.** Neutral chrome establishes hierarchy without competing with the user's work. Code syntax highlighting deliberately uses a full, theme-aware semantic color palette; chart data and user-selected content colors are also independent of chrome. Do not apply a monochrome-only rule to code content.
+- **Syntax highlighting.** Use the shared `--gl-syntax-*` palette for code token roles, diff additions/deletions and code-search matches, with separate light/dark values and at least WCAG AA contrast on the code surface. Keep source text, indentation, diff prefixes and semantic token distinctions intact; never use inline raw colors.
 - **Status is carried by icon shape, weight and fill, never by colour alone.** The semantic status tokens are identical greys.
 - **One interaction tint.** `--gl-accent` (the cool graphite-blue selection tint, today `--gl-graph-selection` / `--gl-connection-active`) is used only for:
   - selection outlines;

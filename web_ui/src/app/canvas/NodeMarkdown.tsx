@@ -7,7 +7,7 @@ import type { PluggableList } from "unified";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import { remarkAlert } from "remark-github-blockquote-alert";
-import rehypeHighlight from "rehype-highlight";
+import { languageFromClassName, rehypeSyntaxHighlight } from "./syntaxHighlight";
 import rehypeKatex from "rehype-katex";
 import Zoom from "react-medium-image-zoom";
 import "./MarkdownVendor.css";
@@ -132,7 +132,7 @@ const CodeBlock = memo(function CodeBlock({ node: _node, children, ...props }: J
   const [copied, setCopied] = useState(false);
 
   // Fenced code blocks are always `pre > code` (one child) - the language
-  // lives on that inner <code> element's own className (rehype-highlight's
+  // lives on that inner <code> element's own className (the syntax highlighter's
   // "hljs language-xxx" shape), not on this <pre>'s. Same extraction as
   // DocumentViewMarkdown.tsx's own CodeBlock.
   const codeChild = Array.isArray(children) ? children[0] : children;
@@ -140,8 +140,7 @@ const CodeBlock = memo(function CodeBlock({ node: _node, children, ...props }: J
     codeChild !== null && typeof codeChild === "object" && "props" in codeChild
       ? ((codeChild.props as { className?: string }).className ?? "")
       : "";
-  const languageMatch = /language-(\w+)/.exec(codeClassName);
-  const language = languageMatch ? languageMatch[1] : "";
+  const language = languageFromClassName(codeClassName);
 
   function onCopy() {
     const text = preRef.current?.textContent ?? "";
@@ -336,7 +335,7 @@ export const NodeMarkdown = memo(function NodeMarkdown({ content, citations, onC
   const showCitations = citations !== undefined;
   const rehypePlugins = useMemo<PluggableList>(
     () => [
-      rehypeHighlight, rehypeKatex,
+      rehypeSyntaxHighlight, rehypeKatex,
       ...(showCitations ? [rehypeInlineKnowledgeCitations] : []),
       [rehypeHighlightSearchMatches, searchQuery],
     ],

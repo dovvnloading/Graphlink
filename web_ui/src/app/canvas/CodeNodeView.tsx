@@ -3,6 +3,7 @@ import { memo, useState } from "react";
 import { downloadTextFile } from "./downloadTextFile";
 import type { MenuPosition } from "./menuPosition";
 import { NodeMarkdown } from "./NodeMarkdown";
+import { fenceCode } from "./codeFence";
 import { NodeMenu } from "./NodeMenu";
 import { NodeHeading } from "./NodeHeading";
 import { NodeShell } from "./NodeShell";
@@ -61,13 +62,6 @@ export interface CodeNodeData extends Record<string, unknown> {
 }
 
 export type CodeFlowNode = Node<CodeNodeData, "code">;
-
-/** Wraps raw code in a markdown fenced code block so ReactMarkdown +
- * rehype-highlight can syntax-highlight it for free - no Shiki/Prism/
- * CodeMirror needed, zero bundle growth over what chat nodes already ship. */
-function toFencedCodeBlock(code: string, language: string): string {
-  return "```" + language + "\n" + code + "\n```";
-}
 
 /** R7.5a: a best-effort language -> file extension guess for Export's
  * download filename - browsers don't require a "correct" extension to
@@ -205,7 +199,7 @@ export const CodeNodeView = memo(function CodeNodeView({
         )
       }
     >
-      <NodeMarkdown content={toFencedCodeBlock(data.code, data.language)} />
+      <NodeMarkdown content={fenceCode(data.code, data.language)} />
     </NodeShell>
   );
 }, codeNodePropsAreEqual);

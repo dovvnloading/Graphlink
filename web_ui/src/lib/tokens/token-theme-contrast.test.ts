@@ -174,6 +174,23 @@ const TEXT_TOKENS: Array<[textVar: string, minRatio: number]> = [
   ["--gl-semantic-status-info", WCAG_AA_TEXT],
   ["--gl-palette-selection", WCAG_AA_TEXT],
   ["--gl-semantic-search-highlight", WCAG_AA_TEXT],
+  ["--gl-syntax-addition", WCAG_AA_TEXT],
+  ["--gl-syntax-builtin", WCAG_AA_TEXT],
+  ["--gl-syntax-comment", WCAG_AA_TEXT],
+  ["--gl-syntax-deletion", WCAG_AA_TEXT],
+  ["--gl-syntax-function", WCAG_AA_TEXT],
+  ["--gl-syntax-keyword", WCAG_AA_TEXT],
+  ["--gl-syntax-literal", WCAG_AA_TEXT],
+  ["--gl-syntax-meta", WCAG_AA_TEXT],
+  ["--gl-syntax-number", WCAG_AA_TEXT],
+  ["--gl-syntax-operator", WCAG_AA_TEXT],
+  ["--gl-syntax-property", WCAG_AA_TEXT],
+  ["--gl-syntax-punctuation", WCAG_AA_TEXT],
+  ["--gl-syntax-regexp", WCAG_AA_TEXT],
+  ["--gl-syntax-string", WCAG_AA_TEXT],
+  ["--gl-syntax-tag", WCAG_AA_TEXT],
+  ["--gl-syntax-type", WCAG_AA_TEXT],
+  ["--gl-syntax-variable", WCAG_AA_TEXT],
 ];
 
 // Keep the field in the checked set; it is the lowest-contrast light surface.
@@ -233,6 +250,67 @@ describe.each([
     expect(surface).toBeDefined();
     expect(textHex).toBeDefined();
     expect(contrastRatio(surface!, textHex!)).toBeGreaterThanOrEqual(WCAG_AAA_TEXT);
+  });
+});
+
+// The code palette is intentionally chromatic in both themes, while the
+// application chrome retains its existing independent neutral tokens.
+const SYNTAX_ROLES = [
+  "addition",
+  "builtin",
+  "comment",
+  "deletion",
+  "function",
+  "keyword",
+  "literal",
+  "meta",
+  "number",
+  "operator",
+  "property",
+  "punctuation",
+  "regexp",
+  "string",
+  "tag",
+  "type",
+  "variable",
+] as const;
+const CODE_CONTRAST_PAIRS = [
+  ["addition", "addition-background"],
+  ["deletion", "deletion-background"],
+  ["match-foreground", "match-background"],
+  ["current-match-foreground", "current-match-background"],
+] as const;
+
+describe.each([
+  ["dark", darkTokens],
+  ["light", explicitLightTokens],
+] as const)("%s theme: syntax color contracts", (_themeName, tokens) => {
+  it("uses distinct chromatic colors for the principal grammar roles", () => {
+    const primary = ["keyword", "string", "number", "function", "type", "property", "variable", "comment"];
+    const colors = primary.map((role) => tokens.get("--gl-syntax-" + role));
+    expect(new Set(colors).size).toBe(primary.length);
+    for (const role of primary.filter((role) => role !== "comment")) {
+      const hex = tokens.get("--gl-syntax-" + role)!;
+      expect(hex).toMatch(/^#[0-9a-f]{6}$/i);
+      const channels = [1, 3, 5].map((offset) => parseInt(hex.slice(offset, offset + 2), 16));
+      expect(Math.max(...channels) - Math.min(...channels)).toBeGreaterThanOrEqual(24);
+    }
+  });
+
+  it.each(SYNTAX_ROLES)("%s clears AA on the actual code surface", (role) => {
+    const color = tokens.get("--gl-syntax-" + role);
+    const background = tokens.get("--gl-surface-inset-deep");
+    expect(color).toBeDefined();
+    expect(background).toBeDefined();
+    expect(contrastRatio(color!, background!)).toBeGreaterThanOrEqual(WCAG_AA_TEXT);
+  });
+
+  it.each(CODE_CONTRAST_PAIRS)("%s clears AA on %s", (foreground, background) => {
+    const fg = tokens.get("--gl-syntax-" + foreground);
+    const bg = tokens.get("--gl-syntax-" + background);
+    expect(fg).toBeDefined();
+    expect(bg).toBeDefined();
+    expect(contrastRatio(fg!, bg!)).toBeGreaterThanOrEqual(WCAG_AA_TEXT);
   });
 });
 

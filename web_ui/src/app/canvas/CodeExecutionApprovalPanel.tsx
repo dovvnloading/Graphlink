@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { useFocusEscapeBackstop } from "../overlays/overlays";
 import { useExecutionLimits } from "./ExecutionLimitsContext";
 import { NodeMarkdown } from "./NodeMarkdown";
+import { fenceCode } from "./codeFence";
 import { InlineAlert } from "../ui/InlineAlert";
 import { Checkbox } from "../ui/Checkbox";
 import { Button } from "../ui/Button";
@@ -173,14 +174,6 @@ const WARNING_TEXT: Record<CodeExecutionKind, string> = {
 const DIALOG_TITLE: Record<CodeExecutionKind, string> = {
   code_sandbox: "Approve Virtual Environment Runner Execution?",
 };
-
-/** Wraps the pending code in a markdown fenced ```python code block so
- * NodeMarkdown's own CodeBlock override can syntax-highlight it for free -
- * same technique CodeNodeView's own toFencedCodeBlock / GitlinkNodeView's
- * own toDiffFence use for their own content. */
-function toPythonFence(code: string): string {
-  return "```python\n" + code + "\n```";
-}
 
 // Scoped to THIS panel's own intended focus stops (the code display region,
 // its own Copy button - a real, additional stop since the node redesign
@@ -371,7 +364,7 @@ export function CodeExecutionApprovalPanel({
             role="region"
             aria-label="Pending code"
           >
-            <NodeMarkdown content={toPythonFence(code)} />
+            <NodeMarkdown content={fenceCode(code, "python")} />
           </div>
           <div className="code-exec-approval-actions">
             <Button id="code-exec-approval-deny" size="sm" variant="secondary"

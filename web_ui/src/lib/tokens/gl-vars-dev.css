@@ -56,6 +56,8 @@
  *
  * The graph workspace has a separate canvas, card, and connector palette.
  * Graph surfaces, boundaries, and selection use a neutral palette in both themes.
+ * Code content uses independently tuned chromatic --gl-syntax-* roles; these
+ * are not mechanically inverted and never recolor application chrome.
  *
  * The text-carrying tokens are NOT the mechanical inversion: each one is
  * solved so that BOTH themes clear the same WCAG 2.2 tier against the
@@ -66,7 +68,7 @@
  *   AAA normal text, 7:1 - text-bright/strong/primary/soft/secondary/label
  *   AA  normal text, 4.5:1 - the deliberately de-emphasized roles:
  *                            text-muted, the four semantic-status greys,
- *                            palette-selection, search-highlight
+ *                            palette-selection, search-highlight, syntax roles
  *
  * (4.5:1 is simultaneously WCAG AA for normal text and AAA for large text,
  * so the de-emphasized tier is a real published bar, not a local carve-out.
@@ -121,7 +123,7 @@
   --gl-composer-status-failed-text: #b0b0b0;
   --gl-composer-status-text: #b0b0b0;
   /* ADR-012 stage 12.3: the ONE deliberate high-contrast neutral in this
-     otherwise-grayscale-derivation-only palette (see this file's own header)
+     otherwise-neutral chrome palette (see this file's own header)
      - not derived by the per-channel-inversion rule the rest of the light
      palette follows, because a focus ring needs the highest achievable
      contrast against its own surface, not a value visually consistent with
@@ -204,12 +206,29 @@
   --gl-surface-text-soft: #CCCCCC;
   --gl-surface-text-strong: #F1F1F1;
   --gl-surface-window: #1E1E1E;
-  --gl-syntax-builtin: #A2A2A2;
-  --gl-syntax-comment: #909090;
-  --gl-syntax-function: #A3A3A3;
-  --gl-syntax-keyword: #909090;
-  --gl-syntax-number: #A2A2A2;
-  --gl-syntax-string: #B5B5B5;
+  --gl-syntax-addition: #9CE1B1;
+  --gl-syntax-addition-background: #183626;
+  --gl-syntax-builtin: #8EDBE7;
+  --gl-syntax-comment: #A0ACBD;
+  --gl-syntax-current-match-background: #FFD36D;
+  --gl-syntax-current-match-foreground: #2D2109;
+  --gl-syntax-deletion: #FFA9AF;
+  --gl-syntax-deletion-background: #3D252C;
+  --gl-syntax-function: #9BCBFF;
+  --gl-syntax-keyword: #D6ABFF;
+  --gl-syntax-literal: #FFB08D;
+  --gl-syntax-match-background: #4C3B1B;
+  --gl-syntax-match-foreground: #FFEAC0;
+  --gl-syntax-meta: #C5B9F7;
+  --gl-syntax-number: #F2C17D;
+  --gl-syntax-operator: #B6C5D8;
+  --gl-syntax-property: #F4B5A0;
+  --gl-syntax-punctuation: #C2C7D0;
+  --gl-syntax-regexp: #F7D890;
+  --gl-syntax-string: #A6DA93;
+  --gl-syntax-tag: #86D9E8;
+  --gl-syntax-type: #83DDC2;
+  --gl-syntax-variable: #F0B9E6;
   --gl-text-base: 14px;
   --gl-text-lg: 16px;
   --gl-text-sm: 13px;
@@ -408,12 +427,29 @@
     --gl-surface-text-soft: #333333;
     --gl-surface-text-strong: #0E0E0E;
     --gl-surface-window: #E1E1E1;
-    --gl-syntax-builtin: #5D5D5D;
-    --gl-syntax-comment: #6F6F6F;
-    --gl-syntax-function: #5C5C5C;
-    --gl-syntax-keyword: #6F6F6F;
-    --gl-syntax-number: #5D5D5D;
-    --gl-syntax-string: #4A4A4A;
+    --gl-syntax-addition: #205F39;
+    --gl-syntax-addition-background: #D6EFDA;
+    --gl-syntax-builtin: #07586B;
+    --gl-syntax-comment: #465469;
+    --gl-syntax-current-match-background: #F0B94C;
+    --gl-syntax-current-match-foreground: #241806;
+    --gl-syntax-deletion: #A12636;
+    --gl-syntax-deletion-background: #FBE1E2;
+    --gl-syntax-function: #174F9C;
+    --gl-syntax-keyword: #6323A3;
+    --gl-syntax-literal: #8B3E14;
+    --gl-syntax-match-background: #F6E2AA;
+    --gl-syntax-match-foreground: #3D2B0D;
+    --gl-syntax-meta: #584299;
+    --gl-syntax-number: #794508;
+    --gl-syntax-operator: #41536D;
+    --gl-syntax-property: #873827;
+    --gl-syntax-punctuation: #485261;
+    --gl-syntax-regexp: #704A00;
+    --gl-syntax-string: #285F27;
+    --gl-syntax-tag: #005A72;
+    --gl-syntax-type: #005B49;
+    --gl-syntax-variable: #862D78;
     --gl-text-base: 14px;
     --gl-text-lg: 16px;
     --gl-text-sm: 13px;
@@ -608,12 +644,29 @@
   --gl-surface-text-soft: #333333;
   --gl-surface-text-strong: #0E0E0E;
   --gl-surface-window: #E1E1E1;
-  --gl-syntax-builtin: #5D5D5D;
-  --gl-syntax-comment: #6F6F6F;
-  --gl-syntax-function: #5C5C5C;
-  --gl-syntax-keyword: #6F6F6F;
-  --gl-syntax-number: #5D5D5D;
-  --gl-syntax-string: #4A4A4A;
+  --gl-syntax-addition: #205F39;
+  --gl-syntax-addition-background: #D6EFDA;
+  --gl-syntax-builtin: #07586B;
+  --gl-syntax-comment: #465469;
+  --gl-syntax-current-match-background: #F0B94C;
+  --gl-syntax-current-match-foreground: #241806;
+  --gl-syntax-deletion: #A12636;
+  --gl-syntax-deletion-background: #FBE1E2;
+  --gl-syntax-function: #174F9C;
+  --gl-syntax-keyword: #6323A3;
+  --gl-syntax-literal: #8B3E14;
+  --gl-syntax-match-background: #F6E2AA;
+  --gl-syntax-match-foreground: #3D2B0D;
+  --gl-syntax-meta: #584299;
+  --gl-syntax-number: #794508;
+  --gl-syntax-operator: #41536D;
+  --gl-syntax-property: #873827;
+  --gl-syntax-punctuation: #485261;
+  --gl-syntax-regexp: #704A00;
+  --gl-syntax-string: #285F27;
+  --gl-syntax-tag: #005A72;
+  --gl-syntax-type: #005B49;
+  --gl-syntax-variable: #862D78;
   --gl-text-base: 14px;
   --gl-text-lg: 16px;
   --gl-text-sm: 13px;
