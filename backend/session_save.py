@@ -469,12 +469,22 @@ def _serialize_html_node(raw_node: SceneNode) -> dict[str, Any]:
 def _serialize_web_node(raw_node: SceneNode) -> dict[str, Any]:
     node = with_state(raw_node, WebResearchState)
     research_result = _camel_to_snake_deep(node.state.research_result) if node.state.research_result else {}
+    # Research and script runs retain an earlier result through failure.
+    # A snapshot during a run must never certify that result on reopen.
+    # Save only a status marker, never the error text or any live token.
+    stage = node.state.research_stage
+    incomplete = None
+    if stage in ("failed", "cancelled"):
+        incomplete = stage
+    elif node.pending_request_id or stage not in ("", "completed") or node.state.research_error:
+        incomplete = "interrupted"
     return {
         # R6.5 translation (inverse of R6.4's own): backend kind
         # "web_research" -> legacy node_type "web".
         "node_type": "web",
         "query": node.content,
         "research_result": research_result,
+        **({"incomplete_run": incomplete} if incomplete else {}),
         # ADR-021 stage 21.5: a net-new field with no legacy counterpart -
         # additive, so a legacy reader simply ignores it and an older saved
         # row restores it as its False default.
@@ -586,6 +596,8 @@ def _serialize_code_sandbox_node(raw_node: SceneNode) -> dict[str, Any]:
         "output": node.state.code_sandbox_output,
         "analysis": node.state.code_sandbox_analysis,
         "sandbox_id": node.state.code_sandbox_sandbox_id,
+        **({"incomplete_run": True} if node.pending_request_id or node.state.code_sandbox_error
+           or node.state.code_sandbox_awaiting_approval else {}),
         "conversation_history": _serialize_history(node.history),
         "is_collapsed": bool(node.is_collapsed),
     }
@@ -1098,6 +1110,11 @@ def build_chat_data(
     "no grant store available" and preserves the exact prior ungated
     behavior - real production callers (backend/chat_library.py's saveChat,
     backend/autosave.py's tick) pass a real one."""
+    if document.unrestored_investigation:
+        raise RuntimeError(
+            "Cannot overwrite this saved graph. Its investigation is unreadable or requires a newer version. "
+            "The original saved graph remains intact."
+        )
     if document.unrestored_node_count:
         raise RuntimeError(
             "Cannot overwrite this saved graph: one or more nodes could not be restored. "
@@ -1209,6 +1226,17 @@ def _build_chat_data(
     parent_by_child = edges["parent_by_child"]
     children_by_parent = edges["children_by_parent"]
 
+    # A tracked card can still vanish if an untracked ancestor would be
+    # skipped by the legacy parent rule. Include the full structural chain.
+    tracked_ids: set[str] = set()
+    if document.investigation:
+        for item in document.investigation.items:
+            current_id = item.node_id
+            while current_id not in tracked_ids:
+                tracked_ids.add(current_id)
+                if current_id not in parent_by_child:
+                    break
+                current_id = parent_by_child[current_id]
     node_payloads: list[dict[str, Any]] = []
     for node in all_nodes:
         serializer = _NODE_SERIALIZERS.get(node.kind)
@@ -1228,6 +1256,18 @@ def _build_chat_data(
             payload["parent_content_node_index"] = nodes_index.get(parent_id)
         elif node.kind in _PARENT_NODE_INDEX_KINDS and parent_id is not None:
             payload["parent_node_index"] = nodes_index.get(parent_id)
+
+        # The legacy index can only reference an earlier regular node.
+        # After disconnecting a screenshot, linking it to a note, or
+        # restoring its parent with Undo, that index can be absent or
+        # point forward. Preserve the card, then restore its actual lines
+        # through the authoritative saved edge list after all IDs exist.
+        if node.id in tracked_ids and (
+            node.kind in _PARENT_CONTENT_INDEX_KINDS or node.kind in _PARENT_NODE_INDEX_KINDS
+        ):
+            parent_index = nodes_index.get(parent_id)
+            if parent_index is None or parent_index >= nodes_index[node.id]:
+                payload["restore_without_parent"] = True
 
         children = children_by_parent.get(node.id)
         if children:

@@ -1,4 +1,4 @@
-import type { InvestigationItemRow, InvestigationLinkRow } from "../../lib/bridge-core/generated/scene-state";
+import type { InvestigationItemRow, InvestigationLinkRow, InvestigationRelationshipSnapshotRow, InvestigationStateRow } from "../../lib/bridge-core/generated/scene-state";
 import type { IconName } from "../ui/icons/registry";
 
 export const investigationRoles: ReadonlyArray<{ value: InvestigationItemRow["role"]; label: string; icon: IconName }> = [
@@ -53,6 +53,29 @@ export function relatedItems(links: InvestigationLinkRow[], nodeId: string, dire
     for (const next of adjacent.get(id) ?? []) found.add(next);
   }
   return found;
+}
+
+export function relationshipText(link: InvestigationRelationshipSnapshotRow, titles: Map<string, string>) {
+  const relation = investigationRelations.find(option => option.value === link.relation)?.label.toLowerCase();
+  return [titles.get(link.sourceId) || "Missing input", relation, titles.get(link.targetId) || "Missing item"].join(" ");
+}
+
+/** Limit the comparison to the paths that actually informed this item.
+ * Recreating the same connection gets a new ID without changing its meaning. */
+export function relationshipChanges(item: InvestigationItemRow, state: InvestigationStateRow, upstream: Set<string>) {
+  const previous = item.reviewHistory[0]?.relationshipSnapshots;
+  if (!previous) return [];
+  const current = state.links.filter(link => upstream.has(link.targetId));
+  const key = (link: InvestigationRelationshipSnapshotRow) => JSON.stringify([link.sourceId, link.targetId, link.relation]);
+  const before = new Set(previous.map(key));
+  const after = new Set(current.map(key));
+  const oldTitles = new Map(item.reviewHistory[0].inputSnapshots.map(input => [input.nodeId, input.title]));
+  oldTitles.set(item.nodeId, item.title);
+  const titles = new Map(state.items.map(input => [input.nodeId, input.title]));
+  return [
+    ...previous.filter(link => !after.has(key(link))).map(link => ({ action: "Removed", text: relationshipText(link, oldTitles) })),
+    ...current.filter(link => !before.has(key(link))).map(link => ({ action: "Added", text: relationshipText(link, titles) })),
+  ];
 }
 
 export function reviewDate(value: string): string {

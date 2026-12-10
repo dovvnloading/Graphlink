@@ -369,3 +369,179 @@ def test_intents_refuse_concurrent_question_edits_duplicate_attachment_and_stale
         assert not document.investigation.items and node.id in document.nodes
 
     asyncio.run(scenario())
+
+
+def test_real_builder_decisions_are_single_prompt_and_not_saved(monkeypatch):
+    from backend.session_save import build_chat_data
+    from backend.tests.test_builder import call, scripted_turns, seed_plan
+    from backend.tests.test_canvas import make_bus_with_dispatcher
+
+    async def scenario():
+        bus, document, recorder, dispatcher = make_bus_with_dispatcher()
+        monkeypatch.setattr(dispatcher, "_register_configured_mcp_tools", lambda _registry: None)
+        monkeypatch.setattr(dispatcher, "_register_plugin_tools", lambda *_args: None)
+        start_investigation(document, "Why?")
+        node_id = add_investigation_note(document, "assumption", "Budget", "100")
+        plan = seed_plan(document, ["Check the budget"], mode="autopilot")
+        scripted_turns(monkeypatch, [
+            {"tool_calls": [
+                call("reused", "investigation.annotate", node_id=node_id, role="evidence", source_label="Receipt"),
+                call("reused", "investigation.annotate", node_id=node_id, role="claim", source_label="Changed"),
+            ]},
+            {"tool_calls": [call("last", "builder.complete_step", summary="Kept only the approved source.")]},
+        ], [])
+        prompts = asyncio.Queue()
+        original = recorder.send_json
+
+        async def observe(frame):
+            await original(frame)
+            if frame.get("topic") == "scene" and plan.state.builder_awaiting_tool_approval:
+                prompts.put_nowait(plan.state.builder_approval_id)
+
+        monkeypatch.setattr(recorder, "send_json", observe)
+        run_id = await bus.dispatch_intent("builder", "startExecution", [plan.id])
+        handle = dispatcher._runs.get(run_id)
+        async with asyncio.timeout(10):
+            first = await prompts.get()
+            assert first and first == handle.approval_token
+            row = next(row for row in document.scene_payload()["nodes"] if row["id"] == plan.id)
+            assert row["builderApprovalId"] == first
+            assert first not in json.dumps(build_chat_data(document))
+            assert await bus.dispatch_intent("builder", "approveTool", [run_id, first]) is True
+            second = await prompts.get()
+            assert second and second != first and second == handle.approval_token
+            assert document.investigation.items[0].source_label == "Receipt"
+            for intent in ("approveTool", "denyTool"):
+                for extra in ([], [first], ["reused"]):
+                    assert await bus.dispatch_intent("builder", intent, [run_id, *extra]) is False
+                    assert not handle.approval_future.done()
+            assert await bus.dispatch_intent("builder", "denyTool", [run_id, second]) is True
+            await handle.task
+        assert document.investigation.items[0].source_label == "Receipt"
+        assert document.investigation.items[0].role == "evidence"
+        assert plan.state.builder_status == "done"
+        assert plan.state.builder_approval_id == handle.approval_token == ""
+        assert handle.approval_future is None
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("disconnect", [False, True])
+def test_stopping_builder_at_an_approval_leaves_no_change_or_running_step(monkeypatch, disconnect):
+    from backend.tests.test_builder import call, scripted_turns, seed_plan
+    from backend.tests.test_canvas import make_bus_with_dispatcher
+
+    async def scenario():
+        bus, document, recorder, dispatcher = make_bus_with_dispatcher()
+        monkeypatch.setattr(dispatcher, "_register_configured_mcp_tools", lambda _registry: None)
+        monkeypatch.setattr(dispatcher, "_register_plugin_tools", lambda *_args: None)
+        start_investigation(document, "Why?")
+        node_id = add_investigation_note(document, "assumption", "Budget", "100")
+        plan = seed_plan(document, ["Check the budget", "Write report"])
+        scripted_turns(monkeypatch, [{"tool_calls": [
+            call("change", "investigation.annotate", node_id=node_id, role="claim"),
+        ]}], [])
+        prompted = asyncio.Event()
+        stopped = asyncio.Event()
+        original = recorder.send_json
+
+        async def observe(frame):
+            await original(frame)
+            if frame.get("topic") == "scene":
+                if plan.state.builder_awaiting_tool_approval:
+                    prompted.set()
+                if plan.state.builder_status == "stopped":
+                    stopped.set()
+
+        monkeypatch.setattr(recorder, "send_json", observe)
+        async with asyncio.timeout(10):
+            run_id = await bus.dispatch_intent("builder", "startExecution", [plan.id])
+            handle = dispatcher._runs.get(run_id)
+            await prompted.wait()
+            prompt_id = plan.state.builder_approval_id
+            assert prompt_id
+            if disconnect:
+                dispatcher.cancel_all()
+                dispatcher.cancel_all_pending_approvals()
+            else:
+                await bus.dispatch_intent("builder", "cancel", [run_id])
+            assert not await bus.dispatch_intent("builder", "approveTool", [run_id, prompt_id])
+            await handle.task
+            await stopped.wait()
+        assert handle.approval_future is None and not plan.state.builder_approval_id
+        assert plan.pending_request_id is None and not dispatcher._runs.is_busy("builder")
+        assert document.investigation.items[0].role == "assumption"
+        assert [s["status"] for s in plan.state.plan_steps] == ["failed", "pending"]
+        assert "Stopped" in plan.state.plan_steps[0]["detail"]
+
+    asyncio.run(scenario())
+
+
+def test_competing_investigation_launch_cannot_leave_a_dead_plan(monkeypatch):
+    from backend import builder
+    from backend.tests.test_canvas import drain_runs, make_bus_with_dispatcher
+
+    async def scenario():
+        bus, document, _recorder, dispatcher = make_bus_with_dispatcher()
+        start_investigation(document, "Why?")
+        launches = []
+        monkeypatch.setattr(builder, "plan_steps_for_goal", lambda goal, **kw: launches.append(goal) or [
+            {"id": "s1", "title": "Inspect", "status": "pending", "detail": ""},
+        ])
+        args = ["Why?", "copilot", 12, 150_000, 900, None, True]
+        results = await asyncio.gather(
+            *(bus.dispatch_intent("builder", "start", args) for _ in range(2)), return_exceptions=True,
+        )
+        await drain_runs(dispatcher, "builder")
+        assert len(document.nodes) == 1 and launches == ["Why?"]
+        assert any(isinstance(result, IntentValidationError) and "already running" in str(result) for result in results)
+        assert list(document.nodes)[0] in results
+
+    asyncio.run(scenario())
+
+
+def test_tracked_content_replacement_requires_fresh_approval_even_in_autopilot(monkeypatch):
+    from backend.tests.test_builder import call, drive_build, make_harness, scripted_turns, seed_plan
+
+    document, dispatcher, registry, bus = make_harness()
+    start_investigation(document, "Why?")
+    tracked = add_investigation_note(document, "conclusion", "Conclusion", "Original")
+    ordinary = document.add_note(0, 0).id
+    plan = seed_plan(document, ["Investigate"], mode="autopilot")
+    tool = "graph.set_node_content"
+    proposed = "Revised " + "a" * 800 + " final word"
+    scripted_turns(monkeypatch, [
+        {"tool_calls": [call("one", tool, node_id=tracked, content=proposed),
+                        call("two", tool, node_id=ordinary, content="Notes")]},
+        {"tool_calls": [call("last", "builder.complete_step", summary="Done")]},
+    ], [])
+    summaries = []
+    approvals, denials = asyncio.run(drive_build(document, dispatcher, registry, bus, plan, approve=False,
+                                                deny_first=True, summaries=summaries))
+    assert denials == 1 and approvals == [tool]
+    assert proposed in summaries[0]
+    assert document.nodes[tracked].content == "Original"
+    assert document.nodes[ordinary].content == "Notes"
+
+
+def test_tracked_content_replacement_ignores_session_grant_and_preserves_concurrent_edits():
+    from backend.harness.loop import _session_grant_eligible
+    from backend.tools_graph import register_graph_tools
+
+    document, registry, context, _ = setup()
+    register_graph_tools(registry, document)
+    node_id = add_investigation_note(document, "conclusion", "Conclusion", "Original")
+    call = ToolCall("edit", "graph.set_node_content", {"node_id": node_id, "content": "Replacement"})
+    assert not _session_grant_eligible(call, registry)
+    context.session_grants = {call.name}
+
+    async def edit_while_pending(_call):
+        document.set_note_content(node_id, "Newer human edit")
+        return "session"
+
+    context.request_approval = edit_while_pending
+    assert asyncio.run(registry.invoke(call, context)).is_error
+    assert document.nodes[node_id].content == "Newer human edit"
+    context.session_grants.clear()
+    assert not asyncio.run(registry.invoke(call, context)).is_error
+    assert not context.session_grants

@@ -891,6 +891,7 @@ class SceneNodeRow:
     builderAwaitingToolApproval: bool = False
     builderApprovalToolName: str = ""
     builderApprovalSummary: str = ""
+    builderApprovalId: str = ""
     builderStatusDetail: str = ""
     # PLAN-2026-08-24 H1: the harness node's render surface. Populated only
     # for harness rows; conversation history deliberately never crosses the
@@ -965,6 +966,14 @@ class InvestigationInputSnapshotRow:
     sourceLabel: str
     sourceUrl: str
     sourceExcerpt: str
+    role: str | None = None
+
+
+@dataclass
+class InvestigationRelationshipSnapshotRow:
+    sourceId: str
+    targetId: str
+    relation: Literal["supports", "contradicts", "depends_on", "tests"]
 
 
 @dataclass
@@ -981,6 +990,7 @@ class InvestigationReviewRow:
     sourceLabel: str | None = None
     sourceUrl: str | None = None
     sourceExcerpt: str | None = None
+    relationshipSnapshots: list[InvestigationRelationshipSnapshotRow] | None = None
 
 
 @dataclass
@@ -1000,6 +1010,7 @@ class InvestigationItemRow:
     currentFingerprint: str
     blockedReasons: list[str]
     reviewHistory: list[InvestigationReviewRow]
+    itemKey: str | None = None
 
 
 @dataclass
@@ -1018,6 +1029,7 @@ class InvestigationStateRow:
     links: list[InvestigationLinkRow]
     affectedNodeIds: list[str]
     runnableNodeIds: list[str]
+    sessionKey: str | None = None
 
 
 @dataclass

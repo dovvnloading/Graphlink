@@ -29,6 +29,7 @@ function makeData(overrides: Partial<PlanNodeData> = {}): PlanNodeData {
     builderAwaitingToolApproval: false,
     builderApprovalToolName: "",
     builderApprovalSummary: "",
+    builderApprovalId: "",
     builderStatusDetail: "",
     isCollapsed: false,
     pendingRequestId: "run-1",
@@ -170,8 +171,11 @@ describe("PlanNodeView", () => {
       builderAwaitingToolApproval: true,
       builderApprovalToolName: "graph.create_node",
       builderApprovalSummary: 'graph.create_node {"kind":"note"}',
+      builderApprovalId: "proposal-1",
+      onApproveTool: vi.fn().mockResolvedValue(true),
+      onDenyTool: vi.fn().mockResolvedValue(true),
     });
-    renderPlan(data);
+    const { rerender } = renderPlan(data);
 
     expect(screen.getByRole("group", { name: "Builder tool approval" })).toBeInTheDocument();
     expect(screen.getByRole("group", { name: "Builder tool approval" }))
@@ -180,8 +184,29 @@ describe("PlanNodeView", () => {
 
     await user.click(screen.getByRole("button", { name: "Approve" }));
     expect(data.onApproveTool).toHaveBeenCalledTimes(1);
+    expect(data.onApproveTool).toHaveBeenCalledWith("run-1", "proposal-1");
+    expect(screen.getByRole("button", { name: "Approve" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Deny" })).toBeDisabled();
+    rerenderPlan(rerender, { ...data, builderApprovalId: "proposal-2" });
     await user.click(screen.getByRole("button", { name: "Deny" }));
     expect(data.onDenyTool).toHaveBeenCalledTimes(1);
+    expect(data.onDenyTool).toHaveBeenCalledWith("run-1", "proposal-2");
+  });
+
+  it("blocks unbound decisions, then recovers a lost acknowledgment without automatically retrying", async () => {
+    const user = userEvent.setup();
+    const data = makeData({ builderAwaitingToolApproval: true, builderApprovalToolName: "investigation.annotate",
+      onApproveTool: vi.fn().mockRejectedValueOnce(new Error("lost")).mockResolvedValueOnce(true) });
+    const { rerender } = renderPlan(data);
+    expect(screen.getByRole("button", { name: "Approve" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Deny" })).toBeDisabled();
+    rerenderPlan(rerender, { ...data, builderApprovalId: "proposal-1" });
+    await user.click(screen.getByRole("button", { name: "Approve" }));
+    expect(screen.getByText(/Delivery was interrupted/)).toBeVisible();
+    expect(data.onApproveTool).toHaveBeenCalledTimes(1);
+    await user.click(screen.getByRole("button", { name: "Approve" }));
+    expect(data.onApproveTool).toHaveBeenCalledTimes(2);
+    expect(screen.getByRole("button", { name: "Deny" })).toBeDisabled();
   });
 
   it("offers Undo build only once the run is over, and fires it", async () => {

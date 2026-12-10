@@ -115,7 +115,7 @@ MIGRATED_KIND_FIELDS = {
         "builder_max_wall_seconds", "builder_spent_steps",
         "builder_spent_tokens", "builder_spent_wall_seconds",
         "builder_awaiting_tool_approval", "builder_approval_tool_name",
-        "builder_approval_summary", "builder_status_detail",
+        "builder_approval_summary", "builder_approval_id", "builder_status_detail",
     ],
     # Review Lens: the code_review node - born state-typed like "plan"
     # above (never a bare-SceneNode field era), listed here so the
@@ -395,7 +395,7 @@ _EXPECTED_SCENE_NODE_WIRE_KEYS = sorted([
     "builderRunId", "builderMaxSteps", "builderMaxTokens", "builderMaxWallSeconds",
     "builderSpentSteps", "builderSpentTokens", "builderSpentWallSeconds",
     "builderAwaitingToolApproval", "builderApprovalToolName",
-    "builderApprovalSummary", "builderStatusDetail",
+    "builderApprovalSummary", "builderApprovalId", "builderStatusDetail",
     # PLAN-2026-08-24 H1: the harness node's render surface (history stays
     # in the workspace transcript, never on the wire).
     "harnessGoal", "harnessReply", "harnessStatus", "harnessStatusDetail",

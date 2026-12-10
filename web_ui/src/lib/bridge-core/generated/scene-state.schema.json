@@ -90,6 +90,9 @@
               "currentFingerprint": {
                 "type": "string"
               },
+              "itemKey": {
+                "type": "string"
+              },
               "missingNodeIds": {
                 "items": {
                   "type": "string"
@@ -128,6 +131,9 @@
                           "nodeId": {
                             "type": "string"
                           },
+                          "role": {
+                            "type": "string"
+                          },
                           "sourceExcerpt": {
                             "type": "string"
                           },
@@ -160,6 +166,35 @@
                     },
                     "question": {
                       "type": "string"
+                    },
+                    "relationshipSnapshots": {
+                      "items": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "relation": {
+                            "enum": [
+                              "supports",
+                              "contradicts",
+                              "depends_on",
+                              "tests"
+                            ],
+                            "type": "string"
+                          },
+                          "sourceId": {
+                            "type": "string"
+                          },
+                          "targetId": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "sourceId",
+                          "targetId",
+                          "relation"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
                     },
                     "reviewedAt": {
                       "type": "string"
@@ -294,6 +329,9 @@
           },
           "type": "array"
         },
+        "sessionKey": {
+          "type": "string"
+        },
         "successCriteria": {
           "type": "string"
         }
@@ -366,6 +404,10 @@
               "type": "object"
             },
             "type": "array"
+          },
+          "builderApprovalId": {
+            "default": "",
+            "type": "string"
           },
           "builderApprovalSummary": {
             "default": "",

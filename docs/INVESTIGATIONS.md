@@ -72,6 +72,16 @@ Changes can travel through several explicit relationships. A revised assumption 
 
 Investigation relationships are separate from conversation ancestry and executable input bindings. Drawing a supporting relationship does not grant execution permission or cause Graph Runner to run a source. Relationships must not introduce a dependency cycle.
 
+### Check what changed when the evidence stays the same
+
+Suppose you are deciding whether to retire a legacy queue. The log shows three retries during a pilot. You initially treat them as expected test traffic and record a review. Later you learn the retries might have come from a production client.
+
+1. Select the conclusion and open **Inspect inputs**. Check the log, the source details and the path from the evidence to the conclusion. Open the canvas node for the full content of a long input.
+2. Remove the **Supports** relationship and add **Contradicts** from the same log. Leave the log text alone.
+3. The finding now **Needs review**. Graphlink shows the removed and added relationships and keeps the earlier decision visible. Check which client sent the retries before recording another review.
+
+![The same queue log now contradicts the decision to retire the queue. The previous supporting relationship is visible after reopening the graph.](assets/investigations/relationship-reversal.png)
+
 ## Record sources and reviews
 
 Use **Edit details** to record a **Source label**, optional **Source URL**, and **Source excerpt**. Describe the exact passage, measurement or limitation you relied on. These fields are material you supply; adding a URL does not fetch it, authenticate it, or establish that it supports a claim. External websites are not monitored: update the excerpt or linked canvas item when your evidence changes. Knowledge Library's retrieved passage citations remain a separate feature.
@@ -90,7 +100,11 @@ Review tracking covers saved text, code, documents, tables, chart and research r
 
 Each new review preserves the question, success criteria, role and source reference alongside the finding. **Review history** also shows the input snapshots. The comparison highlights the span between the first and last changed lines. When a preview is truncated, open the original node to check changes beyond that excerpt. An imported review is a record from the file. It cannot authenticate who made it.
 
-You can switch between items while drafting a review. If the inputs change while you write, inspect the latest evidence and confirm that you checked it before submitting. Closing the dialog discards unrecorded drafts.
+New reviews also capture the roles and relationships of direct and indirect inputs. **Recorded relationships** shows the paths used at review time. The Markdown report lists those separately from today's links. Older reviews may lack this information. Graphlink does not reconstruct earlier relationships from the current graph.
+
+Review notes in progress stay in this tab when you switch items, close the dialog or visit Graph Runner. If the inputs change while you write, inspect the latest evidence and confirm that you checked it before submitting. Only **Record review** adds a note to the saved history. Discarding a draft, removing its item, reloading the page or opening another graph clears it.
+
+An edited calculation, an outdated chat reply or an unfinished agent answer can block review even when the visible output looks plausible. Check the original step and rerun it, or put your interpretation in a separate evidence note. For audio, record the relevant transcript in a note. New saves flag incomplete research and script runs even when an earlier result is still visible. Older files may lack that record, so rerun uncertain steps before relying on them.
 
 The first version supports 200 items and 800 relationships per investigation, and retains the latest 20 reviews per item. Each captured content excerpt is at most 16,000 characters; a review has a shared 64,000-character budget for finding text and input excerpts. The investigation also has a total captured-history budget. If it fills, export the report and remove obsolete items before recording more reviews. These limits keep a saved graph bounded rather than silently retaining an unlimited document history.
 
@@ -100,7 +114,9 @@ The first version supports 200 items and 800 relationships per investigation, an
 
 Builder starts with a compact index. Its investigation reader can request pages of items, source excerpts and incoming relationships. This reader omits human review notes and history. The investigation handoff and reader redact recognized credentials and private paths. Other graph tools retain their usual access to the canvas. Check what you include before using a model.
 
-Builder can propose items, annotations and relationships. Each annotation requires fresh approval, even in Autopilot, because it can change a role or clear source details. A proposal that changes while awaiting approval must be submitted again. Models cannot record a human review through these tools. A configured model is needed for AI work. Manual investigation editing, the example, review and export work without one.
+Builder can propose items, annotations and relationships. Each annotation and each replacement of tracked content requires fresh approval, even in Autopilot. A decision applies to one prompt. If the proposal or target changes while waiting, inspect a fresh proposal. Reload any browser tab left open across an upgrade before approving work.
+
+Models cannot record a human review through these tools. A configured model is needed for AI work. Manual investigation editing, the example, review and export work without one.
 
 ## Rerun affected calculations
 
@@ -111,5 +127,7 @@ Manually written notes and semantic relationships do not execute. A calculation 
 ## Save and share
 
 **Save** keeps investigation roles, relationships and review history with the graph in the Chat Library. Reopening the saved graph restores those references alongside the canvas nodes. A new chat has no investigation until you start one.
+
+If Graphlink cannot restore an investigation, it warns you and blocks saving over the original, including autosaves. Open the original with a compatible version before continuing.
 
 **Export report** downloads a Markdown snapshot of the question, criteria, items, relationships, review status and recorded reviews. It does not run calculations or refresh external sources. Graphlink redacts recognized credentials and private paths in the report while keeping the original graph intact. Check the report for other sensitive content before sharing. Use the Chat Library's workspace export for an editable archive.

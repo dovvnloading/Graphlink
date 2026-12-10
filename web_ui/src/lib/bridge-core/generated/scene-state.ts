@@ -161,6 +161,7 @@ export interface SceneNodeRow {
   builderAwaitingToolApproval: boolean;
   builderApprovalToolName: string;
   builderApprovalSummary: string;
+  builderApprovalId: string;
   builderStatusDetail: string;
   harnessGoal: string;
   harnessReply: string;
@@ -442,6 +443,7 @@ export interface InvestigationStateRow {
   links: InvestigationLinkRow[];
   affectedNodeIds: string[];
   runnableNodeIds: string[];
+  sessionKey?: string | null;
 }
 
 export interface InvestigationItemRow {
@@ -460,6 +462,7 @@ export interface InvestigationItemRow {
   currentFingerprint: string;
   blockedReasons: string[];
   reviewHistory: InvestigationReviewRow[];
+  itemKey?: string | null;
 }
 
 export interface InvestigationReviewRow {
@@ -475,6 +478,7 @@ export interface InvestigationReviewRow {
   sourceLabel?: string | null;
   sourceUrl?: string | null;
   sourceExcerpt?: string | null;
+  relationshipSnapshots?: InvestigationRelationshipSnapshotRow[] | null;
 }
 
 export interface InvestigationInputSnapshotRow {
@@ -486,6 +490,13 @@ export interface InvestigationInputSnapshotRow {
   sourceLabel: string;
   sourceUrl: string;
   sourceExcerpt: string;
+  role?: string | null;
+}
+
+export interface InvestigationRelationshipSnapshotRow {
+  sourceId: string;
+  targetId: string;
+  relation: "supports" | "contradicts" | "depends_on" | "tests";
 }
 
 export interface InvestigationLinkRow {
@@ -899,6 +910,7 @@ const SCENE_NODE_ROW_FIELDS: WireFields = [
   ["builderAwaitingToolApproval", "b", 0, false],
   ["builderApprovalToolName", "s", 0, ""],
   ["builderApprovalSummary", "s", 0, ""],
+  ["builderApprovalId", "s", 0, ""],
   ["builderStatusDetail", "s", 0, ""],
   ["harnessGoal", "s", 0, ""],
   ["harnessReply", "s", 0, ""],
@@ -956,6 +968,13 @@ const INVESTIGATION_INPUT_SNAPSHOT_ROW_FIELDS: WireFields = [
   ["sourceLabel", "s", 0],
   ["sourceUrl", "s", 0],
   ["sourceExcerpt", "s", 0],
+  ["role", "s", 1],
+];
+
+const INVESTIGATION_RELATIONSHIP_SNAPSHOT_ROW_FIELDS: WireFields = [
+  ["sourceId", "s", 0],
+  ["targetId", "s", 0],
+  ["relation", { e: ["supports", "contradicts", "depends_on", "tests"] }, 0],
 ];
 
 const INVESTIGATION_REVIEW_ROW_FIELDS: WireFields = [
@@ -971,6 +990,7 @@ const INVESTIGATION_REVIEW_ROW_FIELDS: WireFields = [
   ["sourceLabel", "s", 1],
   ["sourceUrl", "s", 1],
   ["sourceExcerpt", "s", 1],
+  ["relationshipSnapshots", { a: { o: INVESTIGATION_RELATIONSHIP_SNAPSHOT_ROW_FIELDS } }, 1],
 ];
 
 const INVESTIGATION_ITEM_ROW_FIELDS: WireFields = [
@@ -989,6 +1009,7 @@ const INVESTIGATION_ITEM_ROW_FIELDS: WireFields = [
   ["currentFingerprint", "s", 0],
   ["blockedReasons", { a: "s" }, 0],
   ["reviewHistory", { a: { o: INVESTIGATION_REVIEW_ROW_FIELDS } }, 0],
+  ["itemKey", "s", 1],
 ];
 
 const INVESTIGATION_LINK_ROW_FIELDS: WireFields = [
@@ -1005,6 +1026,7 @@ const INVESTIGATION_STATE_ROW_FIELDS: WireFields = [
   ["links", { a: { o: INVESTIGATION_LINK_ROW_FIELDS } }, 0],
   ["affectedNodeIds", { a: "s" }, 0],
   ["runnableNodeIds", { a: "s" }, 0],
+  ["sessionKey", "s", 1],
 ];
 
 const SCENE_STATE_FIELDS: WireFields = [

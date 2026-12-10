@@ -785,6 +785,13 @@ def _restore_web_payload(payload: dict[str, Any]) -> SceneNode:
         ),
         WebResearchState,
     )
+    # A failed refresh retains the prior answer. Never infer success from
+    # that answer after a reload. Restore a local banner, not raw diagnostics.
+    outcome = payload.get("incomplete_run")
+    if outcome in ("failed", "cancelled", "interrupted"):
+        node.state.research_stage = "failed" if outcome == "failed" else "cancelled"
+        detail = "failed" if outcome == "failed" else f"was {outcome}"
+        node.state.research_error = f"The last research run {detail}. Run it again to refresh the result."
     research_result = payload.get("research_result")
     if isinstance(research_result, dict) and research_result:
         node.state.research_result = _snake_to_camel_deep(research_result)
@@ -1061,6 +1068,8 @@ def _restore_code_sandbox_payload(payload: dict[str, Any]) -> SceneNode:
             code_sandbox_code=str(payload.get("code", "")),
             code_sandbox_output=str(payload.get("output", "")),
             code_sandbox_analysis=str(payload.get("analysis", "")),
+            code_sandbox_error=("The last run did not complete. Run the script again to refresh the result."
+                                if payload.get("incomplete_run") is True else ""),
             # ADR-005 stage 5.3 (review-fix): self-healing - a blank/missing
             # sandbox_id used to fall back to "" (routing to the shared
             # "default" bucket); minting a fresh id here instead means two
@@ -1473,7 +1482,9 @@ def _restore_node(
         parent_new_id = all_nodes_map.get(parent_index) if isinstance(parent_index, int) else None
         # A directly generated table report has no conversation ancestor.
         table_report = node_type == "artifact" and payload.get("table_generated") is True
-        if parent_new_id is None and not table_report:
+        # Detached cards in new saves have explicit opt-in. Keep rejecting
+        # dangling parent indexes in legacy files that lack this marker.
+        if parent_new_id is None and not table_report and payload.get("restore_without_parent") is not True:
             return None, None
 
     try:
@@ -2507,7 +2518,7 @@ def _restore_chat_into_document(
                     if isinstance(saved_id, str) and saved_id:
                         by_payload_id[saved_id] = restored_id
     document.graph_runs = restore_graph_runs(chat_data.get("graph_runs"), by_payload_id)
-    if isinstance(chat_data.get("investigation"), dict):
+    if chat_data.get("investigation") is not None:
         # The generic map is last-write-wins. Never let a duplicate ID in
         # an imported graph attach evidence or a review to the wrong node.
         counts = Counter(
@@ -2516,7 +2527,8 @@ def _restore_chat_into_document(
             if isinstance(rows, list) for row in rows if isinstance(row, dict) and isinstance(row.get("id"), str)
         )
         unique_ids = {old: new for old, new in by_payload_id.items() if counts[old] == 1}
-        document.investigation = restore_investigation(chat_data["investigation"], unique_ids)
+        document.investigation = restore_investigation(chat_data["investigation"], unique_ids, protect_history=True)
+        document.unrestored_investigation = document.investigation is None
         if document.investigation is not None:
             # The bounded investigation title fills gaps (notably SQL notes).
             # Preserve full titles already persisted by document/plugin nodes.

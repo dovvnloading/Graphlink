@@ -2,6 +2,7 @@ import { useState } from "react";
 import type { InvestigationItemRow, InvestigationStateRow, SceneNodeRow } from "../../lib/bridge-core/generated/scene-state";
 import type { SceneStore } from "../canvas/sceneStore";
 import { Button } from "../ui/Button";
+import { useConfirm } from "../ui/ConfirmDialog";
 import { Icon } from "../ui/icons/Icon";
 import { SegmentedControl } from "../ui/SegmentedControl";
 import { Select } from "../ui/Select";
@@ -14,8 +15,9 @@ export type InvestigationAction = (work: () => Promise<void>) => void;
 export function InvestigationStart({ store, run, busy }: { store: SceneStore; run: InvestigationAction; busy: boolean }) {
   const [question, setQuestion] = useState("");
   const [criteria, setCriteria] = useState("");
+  const askConfirm = useConfirm();
   const [template, setTemplate] = useState<"starter" | "blank">("starter");
-  return <div className="investigation-start">
+  return <div className="investigation-start" data-unsaved={!!(question.trim() || criteria.trim())}>
     <div className="investigation-intro">
       <Icon name="branch" size="3xl" />
       <div><h2>What do you want to figure out?</h2>
@@ -34,9 +36,14 @@ export function InvestigationStart({ store, run, busy }: { store: SceneStore; ru
     <div className="investigation-actions">
       <Button variant="primary" iconStart="plus" loading={busy} disabled={!question.trim()}
         onClick={() => run(() => store.startInvestigation(question.trim(), criteria.trim(), template))}>Create investigation</Button>
-      <Button variant="ghost" iconStart="flask" disabled={busy} onClick={() => run(() => store.startInvestigation(
-        "Which option fits our monthly budget?",
-        "Compare monthly totals and revisit the recommendation when a cost assumption changes.", "example"))}>
+      <Button variant="ghost" iconStart="flask" disabled={busy} onClick={() => run(async () => {
+        if ((question.trim() || criteria.trim()) && !await askConfirm({
+          title: "Replace your draft with the worked example?", confirmLabel: "Use example", destructive: true,
+          body: "The example will discard the question and success criteria you typed. Cancel to keep writing.",
+        })) return;
+        await store.startInvestigation("Which option fits our monthly budget?",
+          "Compare monthly totals and revisit the recommendation when a cost assumption changes.", "example");
+      })}>
         Try a worked example
       </Button>
     </div>
@@ -49,7 +56,7 @@ export function InvestigationQuestionEditor({ investigation, store, run, busy, o
   const [original] = useState({ question: investigation.question, criteria: investigation.successCriteria });
   const [question, setQuestion] = useState(original.question);
   const [criteria, setCriteria] = useState(original.criteria);
-  return <div className="investigation-editor">
+  return <div className="investigation-editor" data-unsaved={question !== original.question || criteria !== original.criteria}>
     <TextArea label="Investigation question" value={question} disabled={busy} onValueChange={setQuestion} maxLength={4000} minRows={2} data-autofocus />
     <TextArea label="What would a useful answer establish?" value={criteria} disabled={busy} onValueChange={setCriteria} maxLength={8000} minRows={2} />
     <div className="investigation-actions">
@@ -75,7 +82,7 @@ export function InvestigationAddItem({ nodes, investigation, store, run, busy, o
   const available = nodes.filter(node => !tracked.has(node.id));
   const [nodeId, setNodeId] = useState(() => available[0]?.id ?? "");
   const selected = available.some(node => node.id === nodeId) ? nodeId : "";
-  return <section className="investigation-editor" aria-label="Add investigation item">
+  return <section className="investigation-editor" aria-label="Add investigation item" data-unsaved={!!(title.trim() || content.trim())}>
     <h3>Add an item</h3>
     <SegmentedControl label="Item source" value={mode} disabled={busy} onChange={setMode} options={[
       { value: "new", label: "New note", icon: "node-note" },
@@ -113,7 +120,8 @@ export function InvestigationMetadataEditor({ item, store, run, busy, onDone }: 
   const [sourceUrl, setSourceUrl] = useState(item.sourceUrl);
   const [excerpt, setExcerpt] = useState(item.sourceExcerpt);
   const [expectedFingerprint] = useState(item.currentFingerprint);
-  return <div className="investigation-editor">
+  return <div className="investigation-editor" data-unsaved={role !== item.role || sourceLabel !== item.sourceLabel
+    || sourceUrl !== item.sourceUrl || excerpt !== item.sourceExcerpt}>
     <Select label="Item role" value={role} disabled={busy} onChange={value => setRole(value as InvestigationItemRow["role"])} options={investigationRoles} />
     <TextField label="Source label" value={sourceLabel} disabled={busy} onValueChange={setSourceLabel} maxLength={300}
       placeholder="Benchmark run, document page, or your own judgment" />
@@ -135,7 +143,7 @@ export function InvestigationTextEditor({ node, store, run, busy, onDone }: {
 }) {
   const [content, setContent] = useState(node.content);
   const [original] = useState(node.content);
-  return <div className="investigation-editor">
+  return <div className="investigation-editor" data-unsaved={content !== original}>
     <TextArea label="Item content" value={content} disabled={busy} onValueChange={setContent} maxLength={256000} minRows={5} data-autofocus />
     <p className="investigation-muted investigation-small">Saving updates the canvas note and flags affected reviewed conclusions.</p>
     <div className="investigation-actions">

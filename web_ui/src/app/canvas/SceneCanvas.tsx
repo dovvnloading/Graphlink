@@ -933,18 +933,10 @@ function makePlanFns(id: string, liveRef: { current: DispatcherLive }) {
       const { n, store } = liveRef.current;
       if (n.pendingRequestId) store.cancelBuilderRun(n.pendingRequestId);
     },
-    // Zero-argument approve/deny closed over the CURRENT snapshot's
-    // pendingRequestId - the CodeExecutionApprovalPanel posture: the
-    // panel structurally cannot name a different request than the one
-    // this row shows.
-    onApproveTool: () => {
-      const { n, store } = liveRef.current;
-      if (n.pendingRequestId) store.approveBuilderTool(n.pendingRequestId);
-    },
-    onDenyTool: () => {
-      const { n, store } = liveRef.current;
-      if (n.pendingRequestId) store.denyBuilderTool(n.pendingRequestId);
-    },
+    // The decision belongs to the rendered panel. Reading either identifier
+    // from liveRef could silently retarget a late click to the next prompt.
+    onApproveTool: (runId: string, approvalId: string) => liveRef.current.store.approveBuilderTool(runId, approvalId),
+    onDenyTool: (runId: string, approvalId: string) => liveRef.current.store.denyBuilderTool(runId, approvalId),
     // ADR-008 stage 8.4: "undo this build" - the ADR-010 stage-10.5
     // machinery (scene/undoRun) finally gets its affordance. Keyed on the
     // ROW's builderRunId, not pendingRequestId: the run is over when this
@@ -1727,6 +1719,7 @@ export function toFlowNodes(
           builderAwaitingToolApproval: n.builderAwaitingToolApproval,
           builderApprovalToolName: n.builderApprovalToolName,
           builderApprovalSummary: n.builderApprovalSummary,
+          builderApprovalId: n.builderApprovalId,
           builderStatusDetail: n.builderStatusDetail,
           isCollapsed: n.isCollapsed,
           pendingRequestId: n.pendingRequestId ?? null,

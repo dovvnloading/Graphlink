@@ -23,7 +23,7 @@ from backend.domain.model import SceneError
 from backend.domain.node_access import model_message_content
 from backend.domain.node_states import (
     ArtifactState, ChartState, ChatState, CodeState, CodeSandboxState, FalMediaState,
-    HarnessState, ImageState, NoteState, WebResearchState,
+    DocumentState, HarnessState, ImageState, ModelState, NoteState, WebResearchState,
 )
 from backend.secret_scrub import scrub_text
 
@@ -54,6 +54,15 @@ class InputSnapshot:
     source_label: str = ""
     source_url: str = ""
     source_excerpt: str = ""
+    role: str = ""
+
+
+@dataclass(frozen=True, order=True)
+class ReviewedLink:
+    """Stable item identities. Canvas IDs and live edge IDs can change."""
+    source_key: str
+    target_key: str
+    relation: str
 
 
 @dataclass(frozen=True)
@@ -71,6 +80,8 @@ class InvestigationReview:
     source_label: str = ""
     source_url: str = ""
     source_excerpt: str = ""
+    # None identifies a legacy review that did not capture the relationships.
+    relationships: tuple[ReviewedLink, ...] | None = None
 
 
 @dataclass(frozen=True)
@@ -141,8 +152,12 @@ def _missing_item():
     raise SceneError("This item is no longer in the investigation. Refresh the investigation and try again.")
 
 
+def _canonical_json(value: Any) -> bytes:
+    return json.dumps(value, sort_keys=True, ensure_ascii=True, separators=(",", ":")).encode()
+
+
 def _digest(value: Any) -> str:
-    return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=True, separators=(",", ":")).encode()).hexdigest()
+    return hashlib.sha256(_canonical_json(value)).hexdigest()
 
 
 def _bytes_manifest(value: Any, cache: dict[int, tuple[bytes, str]]) -> dict[str, Any]:
@@ -194,7 +209,7 @@ def node_text(document: SceneDocument, node_id: str, *, media_cache: dict | None
         return json.dumps({
             "code": node.state.code_sandbox_code, "requirements": node.state.code_sandbox_requirements,
             "prompt": node.state.code_sandbox_prompt, "output": node.state.code_sandbox_output,
-            "analysis": node.state.code_sandbox_analysis, "error": node.state.code_sandbox_error,
+            "analysis": node.state.code_sandbox_analysis, "error": "Run incomplete" if node.state.code_sandbox_error else "",
         }, ensure_ascii=False, sort_keys=True)
     if isinstance(node.state, CodeState):
         return node.state.code
@@ -206,6 +221,9 @@ def node_text(document: SceneDocument, node_id: str, *, media_cache: dict | None
         return json.dumps(node.state.research_result, ensure_ascii=False, sort_keys=True, indent=2) if node.state.research_result else ""
     if isinstance(node.state, HarnessState):
         return node.state.harness_reply
+    if isinstance(node.state, DocumentState) and node.state.attachment_kind == "audio":
+        # Audio cards contain file metadata and paths, not the sound itself.
+        return ""
     if node.kind == "graph_runner.workflow":
         from backend.workflow.canvas import text_output
         return text_output(node)
@@ -434,11 +452,18 @@ def _content_state(document: SceneDocument, item: InvestigationItem, media_cache
             reason = "The reply was interrupted. Complete it or capture the partial response in an evidence note."
         elif node.kind == "conversation" and any(row.get("incomplete") for row in node.history):
             reason = "The conversation contains an interrupted reply. Capture the relevant text in an evidence note."
-        elif isinstance(node.state, CodeSandboxState) and not any((
-            node.state.code_sandbox_code.strip(), node.state.code_sandbox_output.strip(),
-            node.state.code_sandbox_analysis.strip(), node.state.code_sandbox_error.strip(),
-        )):
-            reason = "This sandbox is an empty draft. Add code or a result before reviewing."
+        elif isinstance(node.state, DocumentState) and node.state.attachment_kind == "audio":
+            reason = "Audio files are not tracked for review. Capture the relevant transcript in an evidence note."
+        elif isinstance(node.state, HarnessState) and (node.state.harness_status != "done" or not content.strip()):
+            reason = "The agent has no completed answer. Finish the task or record the partial result in an evidence note."
+        elif isinstance(node.state, CodeSandboxState):
+            if node.state.code_sandbox_error or node.state.code_sandbox_awaiting_approval:
+                reason = "The script run did not complete. Run it again or capture the failure in an evidence note."
+            elif not any((node.state.code_sandbox_code.strip(), node.state.code_sandbox_output.strip(),
+                          node.state.code_sandbox_analysis.strip())):
+                reason = "This script is an empty draft. Add code or a result before reviewing."
+        elif isinstance(node.state, ModelState) and not node.state.model_binding.source_id:
+            reason = "The model connection is missing. Restore its input before reviewing."
     except SceneError as exc:
         if node.kind in {"chat", "conversation", "image"}:
             return "unavailable", "", str(exc)
@@ -457,7 +482,7 @@ def _content_state(document: SceneDocument, item: InvestigationItem, media_cache
 
 def _capture_inputs(
     state: InvestigationState, upstream: set[str], contents: dict[str, tuple[str, str, str]],
-    remaining: int, titles: dict[str, str],
+    remaining: int, titles: dict[str, str], *, capture_roles: bool = True,
 ) -> tuple[InputSnapshot, ...]:
     snapshots = []
     for item in state.items:
@@ -471,14 +496,21 @@ def _capture_inputs(
         snapshots.append(InputSnapshot(
             item.node_id, item.key, titles[item.node_id][:300], fingerprint, captured,
             len(captured) < len(text) or len(excerpt) < len(item.source_excerpt),
-            item.source_label, item.source_url, excerpt,
+            item.source_label, item.source_url, excerpt, item.role if capture_roles else "",
         ))
     return tuple(snapshots)
+
+
+def _capture_links(state: InvestigationState, included: set[str]) -> tuple[ReviewedLink, ...]:
+    keys = {item.node_id: item.key for item in state.items}
+    return tuple(sorted(ReviewedLink(keys[edge.source_id], keys[edge.target_id], edge.relation)
+                        for edge in state.links if edge.target_id in included))
 
 
 def _receipt_matches(
     state: InvestigationState, item: InvestigationItem, review: InvestigationReview,
     upstream: set[str], contents: dict[str, tuple[str, str, str]],
+    links: list[ReviewedLink],
 ) -> bool:
     """An intact outer fingerprint alone cannot validate a damaged snapshot."""
     text = contents[item.node_id][1]
@@ -495,17 +527,66 @@ def _receipt_matches(
     if titles.keys() != upstream or len(review.inputs) != len(upstream):
         return False
     remaining = MAX_REVIEW_CHARS - len(review.content) - len(review.source_excerpt)
-    return review.inputs == _capture_inputs(state, upstream, contents, remaining, titles)
+    captured_links = review.relationships is not None
+    if captured_links and review.relationships != tuple(links):
+        return False
+    return review.inputs == _capture_inputs(state, upstream, contents, remaining, titles, capture_roles=captured_links)
 
 
-def _analysis(document: SceneDocument) -> tuple[list[dict[str, Any]], dict[str, tuple[str, str, str]], set[str]]:
+def _snapshot_id(snapshot: InputSnapshot, items: dict[str, InvestigationItem]) -> str:
+    # Removing and reattaching an annotation on the same live node gives it
+    # a new identity. Don't conflate its previous evidence with this item.
+    current = items.get(snapshot.node_id)
+    if current and current.key != snapshot.key:
+        return f"missing:{snapshot.key}"
+    return snapshot.node_id
+
+
+def _tracked_contents(
+    document: SceneDocument, items: dict[str, InvestigationItem],
+) -> dict[str, tuple[str, str, str]]:
+    # Long notes can dwarf the rest of a scene. Keep one immutable text
+    # reference per currently tracked note. Never cache execution status,
+    # upstream checks, review state or any data from another document.
+    previous = document._investigation_note_cache
+    notes = {}
+    media_cache: dict[int, tuple[bytes, str]] = {}
+    contents = {}
+    for nid, item in items.items():
+        node = document.nodes.get(nid)
+        if (node is not None and node.kind == "note" and type(node.state) is NoteState
+                and type(node.content) is str and len(node.content) >= 4096):
+            identity = (node.content, node.pending_request_id, item.key, item.role, item.source_label,
+                        item.source_url, item.source_excerpt)
+            found = previous.get(nid)
+            result = found[1] if found and found[0] == identity else _content_state(document, item, media_cache)
+            notes[nid] = (identity, result)
+            contents[nid] = result
+        else:
+            contents[nid] = _content_state(document, item, media_cache)
+    document._investigation_note_cache = notes
+    return contents
+
+
+def _analysis(
+    document: SceneDocument, stale: dict[str, str] | None = None,
+) -> tuple[list[dict[str, Any]], dict[str, tuple[str, str, str]], set[str]]:
+    from backend.domain.staleness import scene_staleness
+
     state = _state(document)
     items = {item.node_id: item for item in state.items}
-    # Shared only during this analysis: identical immutable image bytes are
-    # hashed once, without retaining large assets after the scene is cleared.
-    media_cache: dict[int, tuple[bytes, str]] = {}
-    contents = {node_id: _content_state(document, item, media_cache) for node_id, item in items.items()}
-    runnable = _check_typed_inputs(document, contents)
+    contents = _tracked_contents(document, items)
+    # Reuse the canvas's branch check on publish. Intents and exports also
+    # recheck it so that an out-of-date reply cannot be endorsed by a race.
+    if stale is None:
+        stale = scene_staleness(document)
+    # A stored image or document can move to another parent without its
+    # bytes changing. Only a reply has a recorded generation-context proof.
+    for nid in contents.keys() & stale.keys():
+        if stale[nid] == "out_of_date":
+            digest, text, reason = contents[nid]
+            contents[nid] = (digest, text, reason or _BRANCH_CHANGED)
+    runnable = _check_typed_inputs(document, contents, stale)
     ancestry = _ancestry(state)
     keys = {nid: item.key for nid, item in items.items()}
     for edge in state.links:
@@ -513,19 +594,26 @@ def _analysis(document: SceneDocument) -> tuple[list[dict[str, Any]], dict[str, 
         keys.setdefault(edge.target_id, f"missing:{edge.target_id}")
     # Canonical order is independent of the investigated item. Sort once,
     # preserving byte-for-byte v1 fingerprints when filtering to its inputs.
-    ordered_items = sorted(keys, key=keys.__getitem__)
-    identities = {nid: (keys[nid], contents[nid][0] if nid in contents else "missing") for nid in keys}
-    links = sorted(((keys[e.source_id], keys[e.target_id], e.relation), e.target_id) for e in state.links)
+    # The v1 digest covers [version, question, criteria, items, links].
+    # Encode each JSON element once per publication. A long dependency
+    # chain otherwise re-encodes the same inputs hundreds of times.
+    prefix = _canonical_json(["investigation-v1", state.question, state.success_criteria])[:-1] + b",["
+    identities = [(nid, _canonical_json((keys[nid], contents[nid][0] if nid in contents else "missing")))
+                  for nid in sorted(keys, key=keys.__getitem__)]
+    ordered = sorted(((keys[e.source_id], keys[e.target_id], e.relation), e.target_id) for e in state.links)
+    links = [(target, _canonical_json(identity), ReviewedLink(*identity)) for identity, target in ordered]
     rows = []
     for item in state.items:
         upstream, cycle = ancestry[item.node_id]
         included = upstream | {item.node_id}
         missing = sorted(nid for nid in included if nid not in document.nodes or nid not in items)
-        current = _digest([
-            "investigation-v1", state.question, state.success_criteria,
-            [identities[nid] for nid in ordered_items if nid in included],
-            [identity for identity, target_id in links if target_id in included],
-        ])
+        relevant = [link for link in links if link[0] in included]
+        digest = hashlib.sha256(prefix)
+        digest.update(b",".join(encoded for nid, encoded in identities if nid in included))
+        digest.update(b"],[")
+        digest.update(b",".join(encoded for _, encoded, _ in relevant))
+        digest.update(b"]]")
+        current = digest.hexdigest()
         latest = item.reviews[-1] if item.reviews and not item.latest_review_invalid else None
         changed = set()
         if latest:
@@ -533,7 +621,7 @@ def _analysis(document: SceneDocument) -> tuple[list[dict[str, Any]], dict[str, 
             live = {items[nid].key: nid for nid in upstream if nid in items}
             for key in set(captured) | set(live):
                 if key not in live:
-                    changed.add(captured[key].node_id)
+                    changed.add(_snapshot_id(captured[key], items))
                 elif key not in captured or captured[key].fingerprint != contents[live[key]][0]:
                     changed.add(live[key])
             if latest.own_fingerprint != contents[item.node_id][0]:
@@ -551,29 +639,88 @@ def _analysis(document: SceneDocument) -> tuple[list[dict[str, Any]], dict[str, 
         status = "unreviewed"
         if latest:
             intact = (latest.fingerprint == current and not blocked and not changed
-                      and _receipt_matches(state, item, latest, upstream, contents))
+                      and _receipt_matches(state, item, latest, upstream, contents,
+                                           [link for _, _, link in relevant]))
             status = "current" if intact else "needs_review"
         rows.append({
-            "nodeId": item.node_id, "role": item.role,
+            "nodeId": item.node_id, "itemKey": item.key, "role": item.role,
             "title": document.nodes[item.node_id].title if item.node_id in document.nodes else item.title,
             "contentPreview": contents[item.node_id][1][:MAX_SNAPSHOT_CHARS],
             "sourceLabel": item.source_label, "sourceUrl": item.source_url, "sourceExcerpt": item.source_excerpt,
             "reviewStatus": status, "changedNodeIds": sorted(changed), "missingNodeIds": missing,
             "reviewedAt": latest.reviewed_at if latest else "", "reviewNote": latest.note if latest else "",
             "currentFingerprint": current, "blockedReasons": blocked,
-            "reviewHistory": [_review_wire(review) for review in reversed(item.reviews)],
+            "reviewHistory": [_review_wire(item, review, items) for review in reversed(item.reviews)],
         })
     return rows, contents, runnable
 
 
-def _check_typed_inputs(document: SceneDocument, contents: dict[str, tuple[str, str, str]]) -> set[str]:
+_BRANCH_CHANGED = "The original conversation changed. Refresh the result or record the relevant text in a separate note."
+
+
+def _result_problem(document: SceneDocument, node_id: str, stale: dict[str, str]) -> str:
+    """Verify the displayed result in addition to the runner's operand checks.
+
+    Graph Runner deliberately keeps manual edits. A review must not mistake
+    edited text for the last computation just because the source hash matches.
+    """
+    from backend.domain.nodes_content import _text_digest
+    from backend.domain.table_workflows import _current_result, table_output
+
+    node = document.nodes.get(node_id)
+    if node is None:
+        return "An input to this calculation is missing."
+    if stale.get(node_id) == "out_of_date":
+        return _BRANCH_CHANGED
+    if node.pending_request_id or (isinstance(node.state, ChatState) and node.state.response_incomplete):
+        return "An input is still running or incomplete. Finish it before reviewing this result."
+    output = table_output(node)
+    if output is not None and _current_result(node) != output.current.result:
+        return "A table result was manually edited. Restore the calculation or record the edited text in a separate note."
+    if isinstance(node.state, ModelState):
+        binding = node.state.model_binding
+        if not binding.last_output_hash or binding.last_output_hash != _text_digest(node.content):
+            return "The model result does not match its last run. Check the model connection and its saved output."
+    if isinstance(node.state, NoteState) and node.state.text_input_source_id:
+        text = document._text_output(node.state.text_input_source_id)
+        expected = str(len(text.split())) if node.state.text_input_operation == "word_count" else text
+        if node.content != expected:
+            return "A text result was manually edited. Run the text input again or keep the edits in a separate note."
+    return ""
+
+
+def _unplanned_input_problem(document: SceneDocument, source_id: str, stale: dict[str, str]) -> str:
+    """A legacy model port terminates an ordinary plan, not its provenance."""
+    from backend.domain.typed_dependencies import dependencies
+
+    pending = [source_id]
+    visited = set()
+    while pending:
+        nid = pending.pop()
+        if nid in visited:
+            continue
+        visited.add(nid)
+        problem = _result_problem(document, nid, stale)
+        if problem:
+            return problem
+        node = document.nodes[nid]
+        if isinstance(node.state, NoteState) and node.state.model_text_input is not None:
+            if document.model_input_status(nid) != "current":
+                return "Check the saved model connection in Graph Runner before reviewing."
+        pending.extend(dependencies(document, node))
+    return ""
+
+
+def _check_typed_inputs(
+    document: SceneDocument, contents: dict[str, tuple[str, str, str]], stale: dict[str, str],
+) -> set[str]:
     """A human review cannot bless a saved computation with stale operands.
 
     Protect every step during planning: a non-current prerequisite blocks,
     and no deterministic projection, model, science calculation, or tool runs.
     Semantic relations still never create executable bindings.
     """
-    from backend.domain.graph_runner import is_bound_node, plan_graph_run
+    from backend.domain.graph_runner import is_bound_node, plan_graph_run, step_sources
 
     selected = []
     runnable = set()
@@ -589,7 +736,8 @@ def _check_typed_inputs(document: SceneDocument, contents: dict[str, tuple[str, 
             digest = _digest([digest, binding.provider_name, binding.model_id, binding.binding_id,
                               binding.last_input_hash])
             try:
-                current = document.model_input_status(nid) == "current"
+                current = (document.model_input_status(nid) == "current"
+                           and not _unplanned_input_problem(document, binding.source_id, stale))
             except SceneError:
                 current = False
             contents[nid] = (digest, content, reason or ("" if current else
@@ -607,39 +755,61 @@ def _check_typed_inputs(document: SceneDocument, contents: dict[str, tuple[str, 
             digest, content, reason = contents[nid]
             contents[nid] = (digest, content, reason or "Check the saved inputs in Graph Runner before reviewing.")
         return runnable
+    # A tracked result can depend on untracked steps. Carry blockers along
+    # the existing plan only, without adding unrelated downstream nodes.
+    problems: dict[str, str] = {}
     for step in plan:
         nid = step["nodeId"]
+        if step["status"] == "current":
+            try:
+                for parent in step_sources(step):
+                    if parent and parent not in problems:
+                        problems[parent] = _unplanned_input_problem(document, parent, stale)
+                inherited = next((problems[parent] for parent in step_sources(step) if problems.get(parent)), "")
+                problems[nid] = inherited or _result_problem(document, nid, stale)
+            except SceneError:
+                problems[nid] = "Check the calculation inputs in Graph Runner before reviewing."
         if nid not in contents:
             continue
         digest, content, reason = contents[nid]
         if step["status"] != "current":
             runnable.add(nid)
         contents[nid] = (_digest([digest, step["configHash"], step["inputHash"]]), content,
-                         reason or ("The saved computation needs a fresh result. Preview affected steps, then run them before reviewing."
+                         reason or problems.get(nid) or ("The saved computation needs a fresh result. Preview affected steps, then run them before reviewing."
                                     if step["status"] != "current" else ""))
     return runnable
 
 
-def _review_wire(review: InvestigationReview) -> dict[str, Any]:
+def _review_wire(
+    item: InvestigationItem, review: InvestigationReview, items: dict[str, InvestigationItem],
+) -> dict[str, Any]:
+    endpoints = {s.key: _snapshot_id(s, items) for s in review.inputs}
+    endpoints[item.key] = item.node_id
     return {
         "reviewedAt": review.reviewed_at, "note": review.note, "fingerprint": review.fingerprint,
         "contentSnapshot": review.content, "contentTruncated": review.truncated,
         "question": review.question, "successCriteria": review.success_criteria, "role": review.role,
         "sourceLabel": review.source_label, "sourceUrl": review.source_url, "sourceExcerpt": review.source_excerpt,
-        "inputSnapshots": [{"nodeId": s.node_id, "title": s.title, "fingerprint": s.fingerprint,
+        "relationshipSnapshots": None if review.relationships is None else [
+            {"sourceId": endpoints.get(link.source_key, f"missing:{link.source_key}"),
+             "targetId": endpoints.get(link.target_key, f"missing:{link.target_key}"), "relation": link.relation}
+            for link in review.relationships],
+        "inputSnapshots": [{"nodeId": endpoints[s.key], "title": s.title, "role": s.role, "fingerprint": s.fingerprint,
                             "contentSnapshot": s.content, "contentTruncated": s.truncated,
                             "sourceLabel": s.source_label, "sourceUrl": s.source_url,
                             "sourceExcerpt": s.source_excerpt} for s in review.inputs],
     }
 
 
-def investigation_payload(document: SceneDocument) -> dict[str, Any] | None:
+def investigation_payload(document: SceneDocument, *, stale: dict[str, str] | None = None) -> dict[str, Any] | None:
     if document.investigation is None:
+        document._investigation_note_cache.clear()
         return None
     state = document.investigation
-    rows, _, runnable = _analysis(document)
+    rows, _, runnable = _analysis(document, stale)
     affected = {row["nodeId"] for row in rows if row["reviewStatus"] == "needs_review"}
     return {"question": state.question, "successCriteria": state.success_criteria, "items": rows,
+            "sessionKey": document.investigation_session_key,
             "links": [{"id": edge.id, "sourceId": edge.source_id, "targetId": edge.target_id,
                        "relation": edge.relation} for edge in state.links],
             "affectedNodeIds": sorted(affected), "runnableNodeIds": sorted(runnable)}
@@ -662,7 +832,8 @@ def review_investigation_item(document: SceneDocument, node_id: str, expected_fi
     review = InvestigationReview(datetime.now(timezone.utc).isoformat(), note, row["currentFingerprint"],
                                  text[:MAX_SNAPSHOT_CHARS], contents[node_id][0], snapshots,
                                  len(text) > MAX_SNAPSHOT_CHARS, state.question, state.success_criteria,
-                                 item.role, item.source_label, item.source_url, item.source_excerpt)
+                                 item.role, item.source_label, item.source_url, item.source_excerpt,
+                                 _capture_links(state, upstream | {node_id}))
     updated = replace(item, reviews=(*item.reviews, review)[-MAX_REVIEWS:], latest_review_invalid=False)
     proposed = replace(state, items=tuple(updated if i.node_id == node_id else i for i in state.items))
     from backend.domain.investigation_storage import MAX_CAPTURED_CHARS, captured_chars
@@ -707,7 +878,15 @@ def export_investigation(document: SceneDocument) -> str:
                 output.extend(["Source at review", literal("\n".join([
                     review["sourceLabel"], review["sourceUrl"], review["sourceExcerpt"],
                 ]))])
+            if review["relationshipSnapshots"] is not None:
+                output.append("Relationships at review")
+                output.extend(f"- {link['sourceId']} {link['relation']} {link['targetId']}"
+                              for link in review["relationshipSnapshots"])
+                if not review["relationshipSnapshots"]:
+                    output.append("No linked inputs at review.")
             for captured in review["inputSnapshots"]:
+                if captured["role"]:
+                    output.append(f"Input role at review: {captured['role']}")
                 output.extend([f"Input {captured['nodeId']} — {captured['fingerprint']}", literal(captured["title"]),
                                "Captured input:" + (" (truncated)" if captured["contentTruncated"] else ""),
                                literal(captured["contentSnapshot"]),

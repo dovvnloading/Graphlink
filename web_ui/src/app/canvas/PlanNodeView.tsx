@@ -32,9 +32,8 @@ import { useTailFollow } from "./useTailFollow";
  * zero passive dismissal (no Escape/scrim/X - a dismissal would strand
  * the run's parked approval future forever; the only exits are Approve/
  * Deny/Stop), rendered per-node rather than through the one-surface-at-
- * a-time overlay registry, and zero-argument callbacks closed over the
- * CURRENT snapshot's requestId so the panel structurally cannot approve
- * a different request than the one it shows.
+ * a-time overlay registry. A per-prompt identifier protects later
+ * decisions in the same build from stale clicks.
  */
 
 export interface PlanStepData {
@@ -68,6 +67,7 @@ export interface PlanNodeData extends Record<string, unknown> {
   builderAwaitingToolApproval: boolean;
   builderApprovalToolName: string;
   builderApprovalSummary: string;
+  builderApprovalId: string;
   builderStatusDetail: string;
   isCollapsed: boolean;
   pendingRequestId: string | null;
@@ -75,8 +75,8 @@ export interface PlanNodeData extends Record<string, unknown> {
   onDelete: () => void;
   onStartExecution: () => void;
   onCancel: () => void;
-  onApproveTool: () => void;
-  onDenyTool: () => void;
+  onApproveTool: (runId: string, approvalId: string) => Promise<boolean>;
+  onDenyTool: (runId: string, approvalId: string) => Promise<boolean>;
   onUndoBuild: () => void;
   onSaveRecipe: () => void;
   /** Resolves true only when the backend applied the edit (#1149). */
@@ -163,6 +163,39 @@ const UNDOABLE = new Set(["done", "failed", "stopped", "interrupted", "paused"])
 const TERMINAL_NOTES: Record<string, string> = {
   stopped: "A stopped build can't be resumed - undo it, or start a new build.",
 };
+
+function BuilderApproval({ data }: { data: PlanNodeData }) {
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState("");
+  const { pendingRequestId, builderApprovalId } = data;
+  const unavailable = !pendingRequestId || !builderApprovalId;
+  async function decide(approve: boolean) {
+    if (pending || !pendingRequestId || !builderApprovalId) return;
+    setPending(true);
+    setError("");
+    try {
+      const send = approve ? data.onApproveTool : data.onDenyTool;
+      if (await send(pendingRequestId, builderApprovalId)) return;
+      setError("This request is no longer active. Check the latest build before continuing.");
+    } catch {
+      setError("Delivery was interrupted. If this request is still active, check the details and choose again.");
+    }
+    setPending(false);
+  }
+
+  return <div className="plan-node-approval" role="group" aria-label="Builder tool approval">
+    <InlineAlert variant="warning" title={`The Builder wants to run: ${data.builderApprovalToolName}`}
+      body={<pre className="plan-node-approval-summary">{data.builderApprovalSummary}</pre>} />
+    {unavailable && <p role="alert">This prompt has no active approval ID. Reconnect to get the latest request.</p>}
+    {error && <p role="alert">{error}</p>}
+    <div className="plan-node-approval-actions">
+      <Button size="sm" variant="secondary" className="nodrag" disabled={pending || unavailable}
+        onClick={() => { void decide(true); }}>Approve</Button>
+      <Button size="sm" id="plan-node-deny-approval" className="nodrag" disabled={pending || unavailable}
+        onClick={() => { void decide(false); }}>Deny</Button>
+    </div>
+  </div>;
+}
 
 function PlanNodeViewInner({ data, selected }: NodeProps<PlanFlowNode>) {
   const collapsed = useLodVisibility() || data.isCollapsed;
@@ -480,14 +513,7 @@ function PlanNodeViewInner({ data, selected }: NodeProps<PlanFlowNode>) {
       )}
 
       {data.builderAwaitingToolApproval && (
-        <div className="plan-node-approval" role="group" aria-label="Builder tool approval">
-          <InlineAlert variant="warning" title={`The Builder wants to run: ${data.builderApprovalToolName}`}
-            body={<pre className="plan-node-approval-summary">{data.builderApprovalSummary}</pre>} />
-          <div className="plan-node-approval-actions">
-            <Button size="sm" variant="secondary" className="nodrag" onClick={data.onApproveTool}>Approve</Button>
-            <Button size="sm" id="plan-node-deny-approval" className="nodrag" onClick={data.onDenyTool}>Deny</Button>
-          </div>
-        </div>
+        <BuilderApproval key={data.builderApprovalId} data={data} />
       )}
 
       <div className="plan-node-actions">

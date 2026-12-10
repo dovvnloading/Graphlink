@@ -134,6 +134,7 @@ test("keeps a reviewed answer, flags changed evidence, reruns calculations and r
   await testInfo.attach("Preserved calculation before rerun", { path: beforeImage, contentType: "image/png" });
   await openInvestigation(page);
   await conclusion.click();
+  await detail.getByRole("textbox", { name: "Review note", exact: true }).fill("Check the revised totals.");
   await dialog.getByRole("button", { name: "Preview affected steps", exact: true }).click();
   const runner = page.getByRole("dialog", { name: "Graph runner", exact: true });
   await expect(runner).toBeVisible();
@@ -155,6 +156,8 @@ test("keeps a reviewed answer, flags changed evidence, reruns calculations and r
   await openInvestigation(page);
   await conclusion.click();
   await expect(detail.locator('[data-review-status="needs_review"]')).toBeVisible();
+  await expect(detail.getByRole("textbox", { name: "Review note", exact: true })).toHaveValue("Check the revised totals.");
+  await expect(detail.getByRole("button", { name: "Record review", exact: true })).toBeDisabled();
   await expect(detail).toContainText("Migrate totals $130/month");
   await detail.getByRole("button", { name: "Edit text", exact: true }).click();
   await detail.getByRole("textbox", { name: "Item content", exact: true })
@@ -162,6 +165,7 @@ test("keeps a reviewed answer, flags changed evidence, reruns calculations and r
   await detail.getByRole("button", { name: "Save text", exact: true }).click();
   await detail.getByRole("textbox", { name: "Review note", exact: true })
     .fill("Rechecked the recomputed report after the hosting assumption changed.");
+  await detail.getByRole("button", { name: "I checked the updated inputs" }).click();
   await detail.getByRole("button", { name: "Record review", exact: true }).click();
   await expect(detail.locator('[data-review-status="current"]')).toBeVisible();
   await detail.getByRole("button", { name: "Review history (2)", exact: true }).click();
@@ -200,4 +204,66 @@ test("keeps a reviewed answer, flags changed evidence, reruns calculations and r
   await page.keyboard.press("Escape");
   await expect(opener).toBeFocused();
   await chooseTheme(page, "Match system");
+});
+
+test("audits a reversal of evidence without any text change, including after reopen", async ({ page }, testInfo) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await gotoApp(page);
+  const dialog = await openInvestigation(page);
+  const button = (name: string) => dialog.getByRole("button", { name, exact: true });
+  const field = (name: string) => dialog.getByRole("textbox", { name, exact: true });
+  const choose = async (name: string, label: string) => {
+    await button(name).click();
+    await page.getByRole("option", { name: new RegExp(label) }).click();
+  };
+  await field("Investigation question").fill("Can we retire the legacy queue?");
+  await field("What would a useful answer establish?").fill("All clients have moved to the replacement.");
+  await choose("Starting structure", "Start empty");
+  await button("Create investigation").click();
+  for (const [role, title, text] of [
+    ["Evidence", "Queue log", "Three retries on the legacy queue during the pilot."],
+    ["Conclusion", "Retirement decision", "Ready to retire the queue."],
+  ]) {
+    await button("Add an item").click();
+    await choose("Item role", role);
+    await field("Item title").fill(title);
+    await field("Item content").fill(text);
+    await button("Add item").click();
+    await expect(button(role + ": " + title)).toHaveAttribute("aria-pressed", "true");
+  }
+  const detail = dialog.getByRole("region", { name: "Investigation item detail" });
+  const status = detail.locator("[data-review-status]");
+  await expect(detail).toContainText("No linked inputs");
+  await button("Add a relationship").click();
+  await button("Add relationship").click();
+  await button("Inspect inputs (1)").click();
+  await expect(detail.getByRole("region", { name: "Inspect inputs (1)" })).toContainText("Three retries");
+  await field("Review note").fill("Pilot assumed to be the only traffic.");
+  await button("Record review").click();
+  await expect(status).toHaveAttribute("data-review-status", "current");
+  await button("Remove relationship from Queue log to Retirement decision").click();
+  await expect(status).toHaveAttribute("data-review-status", "needs_review");
+  if (await button("Add a relationship").getAttribute("aria-expanded") === "false") await button("Add a relationship").click();
+  await choose("Relationship", "Contradicts");
+  await button("Add relationship").click();
+  const diff = detail.getByRole("list", { name: "Relationship changes" });
+  await expect(diff).toContainText("Removed Queue log supports Retirement decision");
+  await expect(diff).toContainText("Added Queue log contradicts Retirement decision");
+  await expect(detail).toContainText("Ready to retire the queue.");
+  await page.keyboard.press("Escape");
+  await reopenSavedGraph(page);
+  await openInvestigation(page);
+  await button("Conclusion: Retirement decision").click();
+  await expect(status).toHaveAttribute("data-review-status", "needs_review");
+  await expect(diff).toContainText("Removed Queue log supports Retirement decision");
+  await expect(diff).toContainText("Added Queue log contradicts Retirement decision");
+  await diff.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: testInfo.outputPath("relationship-reversal.png") });
+  const pending = page.waitForEvent("download");
+  await button("Export report").click();
+  const report = await readFile(await (await pending).path(), "utf8");
+  expect(report).toMatch(/Relationships at review[\s\S]+n\d+ supports n\d+/);
+  expect(report).toMatch(/Explicit relationships[\s\S]+n\d+ contradicts n\d+/);
+  await page.keyboard.press("Escape");
 });

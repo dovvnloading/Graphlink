@@ -205,3 +205,174 @@ def test_inline_image_review_does_not_go_stale_on_reopen(mime):
     restored = _reopen(build_chat_data(document))
     assert list(restored.image_assets.values()) == [(b"image bytes", mime)]
     assert investigation_payload(restored)["items"][1]["reviewStatus"] == "current"
+
+
+@pytest.mark.parametrize("raw", [
+    {"schema_version": 2, "question": "Future version", "new_fields": [1, 2]},
+    {"schema_version": 1, "question": "Damaged metadata", "items": [{}]},
+    ["invalid overlay"],
+])
+def test_unreadable_investigation_prevents_overwrite_but_allows_safe_navigation(tmp_path, raw):
+    from backend.autosave import autosave_tick
+    from backend.chat_library import (
+        flush_dirty_session_before_teardown, load_chat_row, save_chat_atomically_row,
+    )
+    from backend.notifications import NotificationState
+
+    db = tmp_path / "saved.db"
+    data = {"investigation": raw, "nodes": [{"node_type": "chat", "id": "n0", "raw_content": "Keep this"}]}
+    original_id, _ = save_chat_atomically_row(db, None, "Original", data, [], [])
+    original = load_chat_row(db, original_id)
+    bus, document, notice = SessionBus("partial"), SceneDocument(), NotificationState()
+    bus.register_topic("scene", document.scene_payload)
+    bus.register_topic("notification", notice.payload)
+    register_chat_library(bus, db, document, notice, autosave_interval_seconds=None)
+
+    async def scenario():
+        await bus.dispatch_intent("app-chat-library", "loadChat", [original_id])
+        assert document.unrestored_investigation and not document.unrestored_node_count
+        assert "investigation" in notice.message and "Saving is disabled" in notice.message
+        assert next(iter(document.nodes.values())).content == "Keep this"
+        document.add_note(1, 1)
+        await autosave_tick(bus, db, document, notice, bus.chat_save_state)
+        assert await bus.dispatch_intent("app-chat-library", "saveChat", []) is False
+        flush_dirty_session_before_teardown(db, document, bus.chat_save_state)
+        assert await bus.dispatch_intent("app-chat-library", "newChat", []) == "discard-required"
+        assert document.current_chat_id == original_id
+        await bus.dispatch_intent("app-chat-library", "newChat", [None, True])
+        assert not document.has_incomplete_restore()
+        assert load_chat_row(db, original_id) == original
+        start_investigation(document, "Safe to save?")
+        assert await bus.dispatch_intent("app-chat-library", "saveChat", []) is True
+        assert document.current_chat_id != original_id
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("limit", ["history", "characters"])
+def test_oversized_history_cannot_be_silently_overwritten(monkeypatch, limit):
+    import backend.domain.investigation_storage as storage
+
+    document, _, _ = _reviewed()
+    saved = build_chat_data(document)
+    if limit == "history":
+        saved["investigation"]["items"][0]["reviews"] *= storage.MAX_REVIEWS + 1
+    else:
+        monkeypatch.setattr(storage, "MAX_CAPTURED_CHARS", 1)
+    restored = _reopen(saved)
+    assert restored.has_incomplete_restore()
+    with pytest.raises(RuntimeError, match="Cannot overwrite"):
+        build_chat_data(restored)
+
+
+def test_private_path_scrubbing_cannot_drop_an_entire_investigation(tmp_path):
+    from backend.workspace_archive import export_archive, read_archive
+
+    document, source, finding = _reviewed()
+    url = "https://example.com/home/private/report"
+    set_investigation_item(document, source, "evidence", "Lab notebook", url, "First observation")
+    _review(document, source)
+    _review(document, finding)
+    saved = build_chat_data(document)
+    archive = export_archive(tmp_path / "case.graphlink", [{"data": saved, "title": "Findings"}])
+    chats = read_archive(archive)["chats"]
+    assert "private/report" not in str(chats)
+    restored = _reopen(chats[0]["data"])
+    assert not restored.has_incomplete_restore()
+    origin, dependent = investigation_payload(restored)["items"]
+    assert origin["sourceLabel"] == "Lab notebook" and origin["sourceUrl"] == ""
+    assert origin["sourceExcerpt"] == "First observation"
+    assert origin["reviewStatus"] == dependent["reviewStatus"] == "needs_review"
+    assert len(dependent["reviewHistory"]) == 2
+    assert dependent["reviewHistory"][0]["inputSnapshots"][0]["sourceUrl"] == ""
+    assert document.investigation.items[0].source_url == url
+    assert _reopen(build_chat_data(restored)).investigation == restored.investigation
+
+
+@pytest.mark.parametrize("kind, outcome", [
+    ("web_research", "failed"), ("web_research", "cancelled"), ("web_research", "searching"),
+    ("web_research", "pending"), ("code_sandbox", "failed"), ("code_sandbox", "pending"),
+])
+def test_failed_refresh_cannot_revive_a_previous_review_on_reload(kind, outcome):
+    from backend.domain.model import SceneError
+
+    document, _, finding = _reviewed()
+    parent = document.add_chat_node(0, 0, "Context", True)
+    research = kind == "web_research"
+
+    def finish(doc, nid):
+        if research:
+            doc.complete_web_research_run(nid, {"answerMarkdown": "A"})
+        else:
+            doc.complete_code_sandbox_run(nid, "1 + 1", "2", "Result")
+
+    node = (document.add_web_research_node if research else document.add_code_sandbox_node)(0, 0, parent.id)
+    finish(document, node.id)
+    set_investigation_item(document, node.id, "evidence")
+    add_investigation_link(document, node.id, finding, "supports")
+    _review(document, node.id)
+    _review(document, finding)
+    if outcome == "pending":
+        node.pending_request_id = "private-run-token"
+    elif outcome == "searching":
+        node.state.research_stage = "searching"
+    elif research:
+        document.fail_web_research_run(node.id, cancelled=outcome == "cancelled", message="private-run-error")
+    else:
+        document.fail_code_sandbox_run(node.id, "private-run-error")
+    saved = build_chat_data(document)
+    assert "private-run-" not in str(saved)
+    restored = _reopen(saved)
+    for _ in range(2):
+        unchanged, conclusion, evidence = investigation_payload(restored)["items"]
+        assert unchanged["reviewStatus"] == "current"
+        assert evidence["reviewStatus"] == conclusion["reviewStatus"] == "needs_review"
+        assert not restored.nodes[evidence["nodeId"]].pending_request_id
+        with pytest.raises(SceneError):
+            _review(restored, conclusion["nodeId"])
+        restored = _reopen(build_chat_data(restored))
+    finish(restored, next(item.id for item in restored.nodes.values() if item.kind == kind))
+    assert all(row["reviewStatus"] == "current" for row in investigation_payload(_reopen(build_chat_data(restored)))["items"])
+
+
+@pytest.mark.parametrize("connection", ["none", "note", "later", "undo"])
+def test_detached_evidence_survives_save_and_remapping_without_spurious_parent(connection):
+    document, source, finding = _reviewed()
+    parent = document.add_chat_node(0, 0, "Original", True)
+    image = document.add_image_node(0, 0, b"evidence", "Observation", parent.id)
+    set_investigation_item(document, image.id, "evidence")
+    add_investigation_link(document, image.id, finding, "supports")
+    _review(document, image.id)
+    _review(document, finding)
+    if connection == "undo":
+        document.record_command("removeNodes", "user", lambda: document.remove_nodes([parent.id]),
+                                node_ids=[parent.id], edge_ids=list(document.edges))
+        document.undo()  # Its original parent now comes later in the serialized node list.
+    else:
+        document.remove_edges(list(document.edges))
+        if connection == "note":
+            document.connect(source, image.id)
+        elif connection == "later":
+            document.connect(document.add_chat_node(0, 0, "Other", True).id, image.id)
+    for _ in range(2):
+        document = _reopen(build_chat_data(document))
+        assert all(item["reviewStatus"] == "current" for item in investigation_payload(document)["items"])
+        assert list(document.image_assets.values()) == [(b"evidence", "image/png")]
+        actual = [(document.nodes[e.source].content, document.nodes[e.target].kind) for e in document.edges.values()]
+        expected = {"note": "Version A", "later": "Other", "undo": "Original"}.get(connection)
+        assert actual == ([] if expected is None else [(expected, "image")])
+
+
+def test_detached_ancestor_does_not_break_a_tracked_child_or_duplicate_edges():
+    document, _, _ = _reviewed()
+    parent = document.add_chat_node(0, 0, "Original", True)
+    conversation = document.add_conversation_node(0, 0, parent.id)
+    image = document.add_image_node(0, 0, b"photo", "Observation", conversation.id)
+    set_investigation_item(document, image.id, "evidence")
+    _review(document, image.id)
+    document.remove_nodes([parent.id])
+    restored = _reopen(build_chat_data(document))
+    [edge] = restored.edges.values()
+    assert restored.nodes[edge.source].kind == "conversation"
+    assert restored.nodes[edge.target].kind == "image"
+    assert investigation_payload(restored)["items"][-1]["reviewStatus"] == "current"

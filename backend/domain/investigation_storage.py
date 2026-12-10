@@ -8,9 +8,10 @@ from dataclasses import asdict, replace
 from typing import Any
 
 from backend.domain.graph_run_inspector import _timestamp
+from backend.secret_scrub import REDACTED, REDACTED_PATH
 from backend.domain.investigation import (
     MAX_ITEMS, MAX_LINKS, MAX_REVIEWS, MAX_REVIEW_CHARS, MAX_SNAPSHOT_CHARS, RELATIONS, ROLES,
-    InputSnapshot, InvestigationItem, InvestigationLink, InvestigationReview, InvestigationState, valid_source_url,
+    InputSnapshot, InvestigationItem, InvestigationLink, InvestigationReview, InvestigationState, ReviewedLink, valid_source_url,
 )
 
 MAX_CAPTURED_CHARS = 2_000_000
@@ -36,7 +37,8 @@ def _review_chars(review: InvestigationReview) -> int:
             + len(review.fingerprint) + len(review.own_fingerprint)
             + len(review.question) + len(review.success_criteria) + len(review.role)
             + len(review.source_label) + len(review.source_url) + len(review.source_excerpt)
-            + sum(len(row.content) + len(row.source_excerpt) + len(row.title)
+            + sum(len(edge.source_key) + len(edge.target_key) + len(edge.relation) for edge in review.relationships or ())
+            + sum(len(row.content) + len(row.source_excerpt) + len(row.title) + len(row.role)
                   + len(row.source_label) + len(row.source_url) + len(row.key) + len(row.fingerprint)
                   for row in review.inputs))
 
@@ -72,6 +74,11 @@ def _source(raw: dict) -> tuple[str, str, str]:
     url = _string(raw, "source_url", 2_048)
     excerpt = _string(raw, "source_excerpt", MAX_SNAPSHOT_CHARS)
     if not valid_source_url(url):
+        # Workspace scrubbing can replace a URL path including its
+        # leading slash (e.g. '/home/...'), leaving a malformed host.
+        # Keep the evidence and its history but never open that address.
+        if url.lower().startswith(("http://", "https://")) and (REDACTED_PATH in url or REDACTED in url):
+            return label or "Redacted source URL", "", excerpt
         raise ValueError("Invalid source reference")
     return label, url, excerpt
 
@@ -97,6 +104,15 @@ def _restore_review(raw: dict, owner_key: str, saved_ids: dict[str, str], mappin
     if any((question, criteria, role, *source)) and (not question.strip() or role not in ROLES):
         raise ValueError("Incomplete investigation review context")
     remaining = MAX_REVIEW_CHARS - len(content) - len(source[2])
+    relationships = None
+    if raw.get("relationships") is not None:
+        captured = []
+        for edge in _records(raw, "relationships", MAX_LINKS):
+            relation = _string(edge, "relation", 32)
+            if relation not in RELATIONS:
+                raise ValueError("Invalid review relationship")
+            captured.append(ReviewedLink(_identity(edge, "source_key"), _identity(edge, "target_key"), relation))
+        relationships = tuple(sorted(captured))
     inputs = []
     seen = {owner_key}
     for snapshot in _records(raw, "inputs", MAX_ITEMS - 1):
@@ -108,9 +124,12 @@ def _restore_review(raw: dict, owner_key: str, saved_ids: dict[str, str], mappin
         # Removing then re-annotating the same node creates a new item. Its
         # new annotation must never inherit an old snapshot's identity.
         node_id = mappings[saved_id] if key in saved_ids else f"missing:{key}"
+        input_role = _string(snapshot, "role", 32)
+        if (relationships is not None or input_role) and input_role not in ROLES:
+            raise ValueError("Invalid review input role")
         row = InputSnapshot(
             node_id, key, _string(snapshot, "title", 300), _identity(snapshot, "fingerprint", fingerprint=True),
-            *_capture(snapshot), *_source(snapshot),
+            *_capture(snapshot), *_source(snapshot), input_role,
         )
         remaining -= len(row.content) + len(row.source_excerpt)
         if remaining < 0:
@@ -119,16 +138,18 @@ def _restore_review(raw: dict, owner_key: str, saved_ids: dict[str, str], mappin
     return InvestigationReview(
         timestamp, _string(raw, "note", 8_000), _identity(raw, "fingerprint", fingerprint=True),
         content, _identity(raw, "own_fingerprint", fingerprint=True), tuple(inputs), truncated,
-        question, criteria, role, *source,
+        question, criteria, role, *source, relationships,
     )
 
 
-def restore_investigation(raw: Any, ids: dict[str, str]) -> InvestigationState | None:
+def restore_investigation(raw: Any, ids: dict[str, str], *, protect_history: bool = False) -> InvestigationState | None:
     """Unknown versions stay absent; malformed baselines never become current.
 
     Missing saved nodes get a reserved tombstone ID derived from the item's
     durable key. They cannot accidentally point at a different reminted n1.
     Valid cyclic/missing links are retained for the inspector to block review.
+    Editable sessions must refuse a wholesale history loss. Standalone
+    recovery callers can still extract the bounded graph without its history.
     """
     if not isinstance(raw, dict) or type(raw.get("schema_version")) is not int or raw["schema_version"] != 1:
         return None
@@ -178,6 +199,8 @@ def restore_investigation(raw: Any, ids: dict[str, str]) -> InvestigationState |
             latest_invalid = row.get("latest_review_invalid", False) is not False
             history = row.get("reviews", [])
             if not isinstance(history, (list, tuple)) or len(history) > MAX_REVIEWS:
+                if protect_history:
+                    return None
                 continue
             for position, review in enumerate(history):
                 try:
@@ -192,9 +215,7 @@ def restore_investigation(raw: Any, ids: dict[str, str]) -> InvestigationState |
                     continue
                 remaining -= _review_chars(receipt)
                 if remaining < 0:
-                    # Retain the investigation but reject oversized history
-                    # before materializing the rest of the archive.
-                    return state
+                    return None if protect_history else state
                 reviews.append(receipt)
             items[index] = replace(items[index], reviews=tuple(reviews), latest_review_invalid=latest_invalid)
         return replace(state, items=tuple(items))

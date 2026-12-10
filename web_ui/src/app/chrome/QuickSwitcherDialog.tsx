@@ -82,7 +82,7 @@ export function QuickSwitcherDialog({ transport }: { transport: WsTransport }) {
       if (outcome === "discard-required") {
         const accepted = await askConfirm({
           title: "Discard incomplete chat?",
-          body: "This graph contains missing or unreadable plugin nodes. Changes to the incomplete on-screen copy will not be saved. The original saved graph remains unchanged.",
+          body: "Some nodes or investigation data could not be restored. Changes to the incomplete on-screen copy will not be saved. The original saved graph remains unchanged.",
           confirmLabel: "Discard and switch",
           destructive: true,
         });

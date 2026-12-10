@@ -152,10 +152,16 @@ def _check_edit(document: SceneDocument, spec: ToolSpec, call: ToolCall) -> Tool
         # cycles and capacity on a detached copy before asking for consent.
         add_investigation_link(copy(document), args["source_id"], args["target_id"], args["relation"])
 
+    targets = [value for key, value in args.items() if key in {"node_id", "source_id", "target_id"}]
+    return guard_targets(document, call, targets)
+
+
+def guard_targets(document: SceneDocument, call: ToolCall, targets: list[str]) -> ToolApprovalGuard:
     # Each accepted argument is a string, so a shallow copy freezes the proposal.
     # The same session can load another graph and reuse its short node IDs.
-    proposed = args.copy()
-    targets = [value for key, value in proposed.items() if key in {"node_id", "source_id", "target_id"}]
+    proposed = call.arguments.copy()
+    state = document.investigation
+    epoch = document.graph_run_epoch
 
     def snapshot():
         # Avoid holding a second copy of a large structured result for the
@@ -164,13 +170,17 @@ def _check_edit(document: SceneDocument, spec: ToolSpec, call: ToolCall) -> Tool
         for nid in targets:
             node = document.nodes[nid]
             text_hash = hashlib.sha256(node_text(document, nid).encode("utf-8")).digest()
-            result.append((node.kind, node.title, node.pending_request_id, text_hash))
+            # A chat may retain a separate model transcript while the
+            # visible response changes. Both are material to approval.
+            visible_hash = hashlib.sha256(node.content.encode("utf-8")).digest()
+            result.append((node.kind, node.title, node.pending_request_id, text_hash, visible_hash))
         return result
 
     if any(nid not in document.nodes for nid in targets):
         raise SceneError("The canvas item is missing. Read the latest graph before editing.")
     before = snapshot()
-    return lambda: call.arguments == proposed and document.investigation is state and snapshot() == before
+    return lambda: (call.arguments == proposed and document.graph_run_epoch == epoch
+                    and document.investigation is state and snapshot() == before)
 
 
 def _result(payload: dict[str, Any]) -> ToolResult:

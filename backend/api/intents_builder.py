@@ -22,7 +22,7 @@ from backend.api._settings_shared import run_locked
 from backend.api._shared import make_publish_scene
 from backend.domain.graph import SceneDocument, SceneError
 from backend.domain.node_states import PlanState
-from backend.events import SessionBus
+from backend.events import IntentValidationError, SessionBus
 from backend.notifications import NotificationState
 
 _MIN_STEPS_BUDGET = 1
@@ -86,6 +86,17 @@ def register_builder_intents(
         chosen_mode = str(mode or (seeded["mode"] if seeded else "copilot"))
         if chosen_mode not in ("copilot", "autopilot"):
             chosen_mode = "copilot"
+        # Keep the busy check, creation and planning claim in one synchronous
+        # stretch. A competing start must not leave an unusable empty plan.
+        needs_planning = not (seeded is not None and seeded["steps"])
+        runs = getattr(agent_dispatcher, "_runs", None)
+        if needs_planning and runs is not None and runs.is_busy("builder"):
+            message = "A build is already running. Wait for it to finish or stop it before starting another."
+            if investigation_goal is True:
+                raise IntentValidationError([message])
+            notifications.show(message, "info")
+            await bus.publish("notification")
+            return None
         x, y = _place_plan_node(document)
 
         def clamp(value, low, high, default):
@@ -110,9 +121,8 @@ def register_builder_intents(
             return node
 
         node, command = document.record_command("builderPlan", "agent", mutator)
-        await publish_scene()
-
-        if seeded is not None and seeded["steps"]:
+        if not needs_planning:
+            await publish_scene()
             # A recipe-seeded plan needs no planning run at all - the
             # checklist is already there, awaiting review/Start. Its
             # creation is a normal Ctrl+Z-undoable command; undo_run covers
@@ -128,6 +138,7 @@ def register_builder_intents(
             # undo_run must revert the plan node too, and the run id could
             # not exist before the node did (the claim needs a node_id).
             command.run_id = request_id
+        await publish_scene()
         return node.id
 
     async def list_recipes():
@@ -236,11 +247,23 @@ def register_builder_intents(
     async def cancel(request_id):
         agent_dispatcher.cancel_builder(request_id)
 
-    async def approve_tool(request_id):
-        agent_dispatcher.approve_code_execution(request_id)
+    def resolve_tool(request_id, approval_id, *, approved):
+        # A delayed or older client may have only the run ID. Never apply
+        # that decision to a later prompt or to another kind of agent.
+        if not isinstance(request_id, str) or not isinstance(approval_id, str) or not approval_id:
+            return False
+        handle = agent_dispatcher._runs.get(request_id)
+        if (handle is None or handle.kind != "builder" or handle.approval_future is None
+                or handle.approval_future.done()):
+            return False
+        resolver = agent_dispatcher.approve_code_execution if approved else agent_dispatcher.deny_code_execution
+        return resolver(request_id, approval_id)
 
-    async def deny_tool(request_id):
-        agent_dispatcher.deny_code_execution(request_id)
+    async def approve_tool(request_id, approval_id=""):
+        return resolve_tool(request_id, approval_id, approved=True)
+
+    async def deny_tool(request_id, approval_id=""):
+        return resolve_tool(request_id, approval_id, approved=False)
 
     async def set_plan_steps(node_id, steps):
         """Replace a plan's steps. Answers True only when the edit was

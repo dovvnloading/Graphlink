@@ -276,6 +276,16 @@ class ToolRegistry:
         registration = self._registrations.get(name)
         return registration.approval if registration is not None else None
 
+    def requires_fresh_approval(self, call: ToolCall) -> bool:
+        """Reuse a tool's per-target policy in the Builder and workspace UI."""
+        registration = self._registrations.get(call.name)
+        if registration is None or registration.always_reprompt is None:
+            return False
+        try:
+            return bool(registration.always_reprompt(call))
+        except Exception:
+            return True
+
     def allows_session_grant(self, name: str) -> bool:
         """Only 'once' registrations may use tool-name-wide session consent.
 

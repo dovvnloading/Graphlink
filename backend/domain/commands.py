@@ -334,6 +334,7 @@ def _restore(live: dict, snapshot: dict) -> None:
                 restored.state.builder_awaiting_tool_approval = False
                 restored.state.builder_approval_tool_name = ""
                 restored.state.builder_approval_summary = ""
+                restored.state.builder_approval_id = ""
             # Technical-debt audit finding: HarnessState's own docstring
             # documents the IDENTICAL "non-terminal status describes a
             # RunHandle that cannot survive a restart" contract as

@@ -1398,12 +1398,12 @@ export class SceneStore {
     this.transport.fireIntent("builder", "cancel", [requestId]);
   }
 
-  approveBuilderTool(requestId: string): void {
-    this.transport.fireIntent("builder", "approveTool", [requestId]);
+  async approveBuilderTool(requestId: string, approvalId: string): Promise<boolean> {
+    return await this.transport.request("builder", "approveTool", [requestId, approvalId]) === true;
   }
 
-  denyBuilderTool(requestId: string): void {
-    this.transport.fireIntent("builder", "denyTool", [requestId]);
+  async denyBuilderTool(requestId: string, approvalId: string): Promise<boolean> {
+    return await this.transport.request("builder", "denyTool", [requestId, approvalId]) === true;
   }
 
   /** Resolves true only when the backend applied the edit (#1149). */

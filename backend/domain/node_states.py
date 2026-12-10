@@ -1155,6 +1155,7 @@ class PlanState(NodeState):
     builder_awaiting_tool_approval: bool = False
     builder_approval_tool_name: str = ""
     builder_approval_summary: str = ""
+    builder_approval_id: str = ""
     # Pause reason / failure text / final summary - one field, keyed by
     # builder_status, mirroring how research_error/research_stage share a
     # single narrative surface per state.

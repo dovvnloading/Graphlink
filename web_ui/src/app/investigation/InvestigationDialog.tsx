@@ -1,60 +1,43 @@
 import { useReactFlow } from "@xyflow/react";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import type { InvestigationItemRow } from "../../lib/bridge-core/generated/scene-state";
 import type { SceneStore } from "../canvas/sceneStore";
 import { downloadTextFile } from "../canvas/downloadTextFile";
 import { Dialog, useOverlays } from "../overlays/overlays";
 import { motionDuration } from "../reducedMotion";
 import { Button } from "../ui/Button";
+import { useConfirm } from "../ui/ConfirmDialog";
 import { EmptyState } from "../ui/EmptyState";
 import { InlineAlert } from "../ui/InlineAlert";
 import { SegmentedControl } from "../ui/SegmentedControl";
 import { Icon } from "../ui/icons/Icon";
 import { formatCount } from "../ui/format";
 import { InvestigationDetail, InvestigationStatus, type ItemEditor, type ReviewDraft } from "./InvestigationDetail";
-import { InvestigationAddItem, InvestigationQuestionEditor, InvestigationStart } from "./InvestigationForms";
+import { InvestigationAddItem, InvestigationQuestionEditor, InvestigationStart, type InvestigationAction } from "./InvestigationForms";
 import { investigationRoles, roleLabel } from "./investigationPresentation";
 import { buildInvestigationGoal } from "./investigationPrompts";
 import "./InvestigationDialog.css";
 
-function InvestigationWorkspace({ store }: { store: SceneStore }) {
+function draftKey(item: InvestigationItemRow) {
+  return item.itemKey || item.nodeId;
+}
+
+function InvestigationWorkspace({ store, drafts, updateDraft, run, busy, error, setError }: {
+  store: SceneStore; drafts: Map<string, ReviewDraft>; updateDraft: (key: string, draft?: ReviewDraft) => void;
+  run: InvestigationAction; busy: boolean; error: string; setError: (error: string) => void;
+}) {
   const scene = useSyncExternalStore(store.subscribe, store.getScene);
   const overlays = useOverlays();
   const flow = useReactFlow();
   const [selectedId, setSelectedId] = useState(() => store.getSelectedNodeId() ?? "");
   const [filter, setFilter] = useState("all");
   const [editor, setEditor] = useState<"add" | "question" | ItemEditor | null>(null);
-  const [drafts, setDrafts] = useState(() => new Map<string, ReviewDraft>());
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  const working = useRef(false);
   const active = useRef(true);
   useEffect(() => { active.current = true; return () => { active.current = false; }; }, []);
-
-  function updateDraft(nodeId: string, draft?: ReviewDraft) {
-    setDrafts(previous => {
-      const next = new Map(previous);
-      if (draft) next.set(nodeId, draft);
-      else next.delete(nodeId);
-      return next;
-    });
-  }
 
   function changeEditor(next: typeof editor) {
     setError("");
     setEditor(next);
-  }
-
-  function run(work: () => Promise<void>) {
-    if (working.current) return;
-    working.current = true;
-    setBusy(true);
-    setError("");
-    void work().catch((failure: unknown) => {
-      if (active.current) setError(failure instanceof Error ? failure.message : "The investigation could not be updated. Check your connection and try again.");
-    }).finally(() => {
-      working.current = false;
-      if (active.current) setBusy(false);
-    });
   }
 
   function showNode(nodeId: string) {
@@ -130,15 +113,15 @@ function InvestigationWorkspace({ store }: { store: SceneStore }) {
                 <span className="investigation-item-meta"><Icon name={investigationRoles.find(option => option.value === item.role)?.icon ?? "node-note"} size="sm" />{roleLabel(item.role)}</span>
                 <span className="investigation-item-title">{item.title}</span>
                 <InvestigationStatus status={item.reviewStatus} />
-                {drafts.has(item.nodeId) && <span className="investigation-small">Unsaved review note</span>}
+                {drafts.has(draftKey(item)) && <span className="investigation-small">Unsaved review note</span>}
               </Button>
             </li>)}</ul>
             {!visibleItems.length && <p className="investigation-muted investigation-small">
               {filter === "review" ? "No reviewed inputs have changed." : "Add an assumption, evidence, or a conclusion to begin."}
             </p>}
           </aside>
-          {selected ? <InvestigationDetail key={selected.nodeId} item={selected} investigation={investigation} nodes={scene.nodes}
-            editor={itemEditor} onEdit={changeEditor} draft={drafts.get(selected.nodeId)} onDraft={draft => updateDraft(selected.nodeId, draft)}
+          {selected ? <InvestigationDetail key={draftKey(selected)} item={selected} investigation={investigation} nodes={scene.nodes}
+            editor={itemEditor} onEdit={changeEditor} draft={drafts.get(draftKey(selected))} onDraft={draft => updateDraft(draftKey(selected), draft)}
             store={store} run={run} busy={busy} onShowNode={showNode} onChallenge={() => askAi(selected.nodeId)} />
             : <EmptyState size="sm" icon={filter === "review" ? "status-success" : "branch"}
               title={filter === "review" ? "No changed inputs to review" : "Build an answer you can revisit"}
@@ -148,9 +131,76 @@ function InvestigationWorkspace({ store }: { store: SceneStore }) {
   </div>;
 }
 
-export function InvestigationDialog({ store }: { store: SceneStore }) {
+// LazySurface keeps this component mounted after the first open. Keep drafts
+// and the in-flight action here, outside the body that Dialog unmounts on close.
+function InvestigationSession({ store }: { store: SceneStore }) {
+  const investigation = useSyncExternalStore(store.subscribe, () => store.getScene().investigation);
+  const overlays = useOverlays();
+  const [drafts, setDrafts] = useState(() => new Map<string, ReviewDraft>());
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const working = useRef(false);
+  const askConfirm = useConfirm();
+
+  // Removed annotations cannot transfer private notes to a reattached node.
+  if (drafts.size) {
+    const keys = new Set(investigation?.items.map(draftKey));
+    if ([...drafts.keys()].some(key => !keys.has(key))) {
+      setDrafts(new Map([...drafts].filter(([key]) => keys.has(key))));
+    }
+  }
+
+  function updateDraft(key: string, draft?: ReviewDraft) {
+    setDrafts(previous => {
+      const next = new Map(previous);
+      if (draft) next.set(key, draft);
+      else next.delete(key);
+      return next;
+    });
+  }
+
+  function run(work: () => Promise<void>) {
+    if (working.current) return;
+    working.current = true;
+    setBusy(true);
+    setError("");
+    void work().catch((failure: unknown) => {
+      setError(failure instanceof Error ? failure.message : "The investigation could not be updated. Check your connection and try again.");
+    }).finally(() => {
+      working.current = false;
+      setBusy(false);
+    });
+  }
+
   return <Dialog name="investigation" title="Investigation" size="xl" className="investigation-dialog"
-    description="Trace evidence, test assumptions, and keep conclusions current.">
-    <InvestigationWorkspace store={store} />
+    description="Trace evidence, test assumptions, and keep conclusions current."
+    onRequestClose={panel => {
+      if (!panel.querySelector('[data-unsaved="true"]')) {
+        overlays.closeLayer("investigation");
+        return;
+      }
+      run(async () => {
+        const discard = await askConfirm({ title: "Discard unsaved edits?", destructive: true, confirmLabel: "Discard edits",
+          cancelLabel: "Keep editing", body: "Closing the investigation will discard your changes to this form." });
+        if (discard && panel.isConnected) overlays.closeLayer("investigation");
+      });
+    }}
+    status={drafts.size ? "Unrecorded review notes stay here until you switch graphs or reload." : undefined}
+    footer={drafts.size ? <Button size="sm" variant="ghost" disabled={busy} destructive onClick={() => run(async () => {
+      if (await askConfirm({ title: "Discard unrecorded review notes?", confirmLabel: "Discard", destructive: true,
+        body: "This clears every draft review note in this investigation. Recorded reviews will stay in history." })) {
+        setDrafts(new Map());
+      }
+    })}>Discard drafts</Button> : undefined}>
+    <InvestigationWorkspace store={store} drafts={drafts} updateDraft={updateDraft}
+      run={run} busy={busy} error={error} setError={setError} />
   </Dialog>;
+}
+
+export function InvestigationDialog({ store }: { store: SceneStore }) {
+  const session = useSyncExternalStore(store.subscribe, () => store.getScene().investigation?.sessionKey);
+  const overlays = useOverlays();
+  // Older servers have no graph identity. Don't carry drafts across sessions
+  // on the strength of a reusable node ID alone.
+  return <InvestigationSession key={session || (overlays.isOpen("investigation") ? "open" : "closed")} store={store} />;
 }

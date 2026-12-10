@@ -13,7 +13,7 @@ import { TextArea } from "../ui/TextArea";
 import { Icon } from "../ui/icons/Icon";
 import { formatCount } from "../ui/format";
 import { InvestigationMetadataEditor, InvestigationTextEditor, type InvestigationAction } from "./InvestigationForms";
-import { investigationRelations, relatedItems, reviewDate, reviewLabels, roleLabel, safeSourceUrl } from "./investigationPresentation";
+import { investigationRelations, relatedItems, relationshipChanges, relationshipText, reviewDate, reviewLabels, roleLabel, safeSourceUrl } from "./investigationPresentation";
 
 export function InvestigationStatus({ status }: { status: InvestigationItemRow["reviewStatus"] }) {
   return <span className="investigation-status" data-review-status={status}>
@@ -69,9 +69,13 @@ function InputChanges({ item, investigation }: {
   // The backend returns the last recorded review first, even after a clock adjustment.
   const latest = item.reviewHistory[0];
   const inputs = relatedItems(investigation.links, item.nodeId, "upstream");
+  const changes = relationshipChanges(item, investigation, inputs);
   return <section className="investigation-review" aria-label="Changed inputs">
     <h4>What changed since the last review</h4>
     {latest && <ReviewContext review={latest} investigation={investigation} item={item} />}
+    {changes.length > 0 && <ul className="investigation-link-changes" aria-label="Relationship changes">
+      {changes.map(({ action, text }, index) => <li key={index}><strong>{action}</strong> {text}</li>)}
+    </ul>}
     {ids.length ? <ul className="investigation-changes">{ids.map(id => {
       const current = investigation.items.find(value => value.nodeId === id);
       const previous = id === item.nodeId ? latest : latest?.inputSnapshots.find(value => value.nodeId === id);
@@ -90,13 +94,57 @@ function InputChanges({ item, investigation }: {
                 : removed ? "This item is no longer linked to the finding." : comparisonText(currentText, previousText) || "No current text preview."}</div>
               {!missing && !removed && <CapturedSource label={current?.sourceLabel} url={current?.sourceUrl} excerpt={current?.sourceExcerpt} />}</div>
           </div>
+          {!missing && !removed && id !== item.nodeId && previous?.role && current && previous.role !== current.role &&
+            <p>Role changed from <strong>{roleLabel(previous.role)}</strong> to <strong>{roleLabel(current.role)}</strong>.</p>}
           {!missing && !removed && previousText === currentText && <p className="investigation-muted investigation-small">The previews match. Check the full content, source details, item role and saved results.</p>}
           {previous?.contentTruncated && <p className="investigation-muted investigation-small">The saved input snapshot is an excerpt.</p>}
         </Disclosure>
       </li>;
-    })}</ul> : <p className="investigation-muted">Check the question, relationships and any review blockers before recording another review.</p>}
-    <p className="investigation-muted investigation-small">The previous conclusion remains available. A change calls for review; it does not decide whether the conclusion is wrong.</p>
+    })}</ul> : !changes.length && <p className="investigation-muted">Check the question, relationships and any review blockers before recording another review.</p>}
+    <p className="investigation-muted investigation-small">The previous review stays in history. Decide whether the new evidence changes your assessment.</p>
   </section>;
+}
+
+function ReviewInputs({ item, investigation }: { item: InvestigationItemRow; investigation: InvestigationStateRow }) {
+  const [open, setOpen] = useState(false);
+  const upstream = relatedItems(investigation.links, item.nodeId, "upstream");
+  upstream.delete(item.nodeId);
+  const inputs = investigation.items.filter(row => upstream.has(row.nodeId));
+  if (!inputs.length) {
+    return item.role === "claim" || item.role === "conclusion"
+      ? <p className="investigation-choice-help">No linked inputs. A review will cover this item and the investigation question only. Link evidence above to track future changes.</p>
+      : null;
+  }
+  const titles = new Map(investigation.items.map(row => [row.nodeId, row.title]));
+  const paths = new Map<string, string[]>();
+  for (const link of investigation.links) {
+    if (link.targetId !== item.nodeId && !upstream.has(link.targetId)) continue;
+    const descriptions = paths.get(link.sourceId) ?? [];
+    descriptions.push(relationshipText(link, titles));
+    paths.set(link.sourceId, descriptions);
+  }
+  return <Disclosure title={"Inspect inputs (" + formatCount(inputs.length) + ")"} open={open} onOpenChange={setOpen}>
+    {open && <ol className="investigation-history">{inputs.map(input => <li key={input.nodeId}>
+      <h4>{roleLabel(input.role)} · {input.title}</h4>
+      <ul className="investigation-input-paths">{paths.get(input.nodeId)?.map((path, index) => <li key={index}>{path}</li>)}</ul>
+      <div className="investigation-content">{input.contentPreview || "No saved text preview."}</div>
+      <CapturedSource label={input.sourceLabel} url={input.sourceUrl} excerpt={input.sourceExcerpt} />
+    </li>)}</ol>}
+  </Disclosure>;
+}
+
+function ReviewedRelationships({ review, item }: {
+  review: InvestigationItemRow["reviewHistory"][number]; item: InvestigationItemRow;
+}) {
+  const [open, setOpen] = useState(false);
+  const links = review.relationshipSnapshots;
+  if (!links?.length) return null;
+  const titles = new Map(review.inputSnapshots.map(input => [input.nodeId, input.title]));
+  titles.set(item.nodeId, item.title);
+  return <Disclosure title={"Recorded relationships (" + formatCount(links.length) + ")"} open={open} onOpenChange={setOpen}>
+    {open && <ul className="investigation-input-paths">{links.map((link, index) =>
+      <li key={index}>{relationshipText(link, titles)}</li>)}</ul>}
+  </Disclosure>;
 }
 
 function Relationships({ item, investigation, store, run, busy }: {
@@ -168,7 +216,8 @@ export function InvestigationDetail({ item, investigation, nodes, store, run, bu
           </div>
           {(item.sourceLabel || item.sourceUrl || item.sourceExcerpt) && <section className="investigation-source" aria-label="Source reference">
             <h4>Source reference</h4>
-            {sourceUrl ? <a href={sourceUrl} target="_blank" rel="noopener noreferrer">{item.sourceLabel || item.sourceUrl}</a>
+            {sourceUrl ? <><a href={sourceUrl} target="_blank" rel="noopener noreferrer">{item.sourceLabel || item.sourceUrl}</a>
+              {item.sourceLabel && <span className="investigation-muted investigation-small">{new URL(sourceUrl).host}</span>}</>
               : <p>{item.sourceLabel || item.sourceUrl}</p>}
             {item.sourceExcerpt && <blockquote>{item.sourceExcerpt}</blockquote>}
             <p className="investigation-muted investigation-small">Recorded reference. Check the original source and whether it supports this claim.</p>
@@ -179,7 +228,8 @@ export function InvestigationDetail({ item, investigation, nodes, store, run, bu
           <Relationships item={item} investigation={investigation} store={store} run={run} busy={busy} />
           <section className="investigation-review investigation-subsection" aria-label="Review this item">
             <h4>Record your review</h4>
-            <p className="investigation-muted investigation-small">Save the current inputs and your judgment. Reviewed status tracks freshness; it is not a claim of factual correctness.</p>
+            <ReviewInputs item={item} investigation={investigation} />
+            <p className="investigation-muted investigation-small">Check the evidence and record your judgment. Reviewed status tracks freshness; it is not a claim of factual correctness.</p>
             <TextArea label="Review note" value={draft?.note ?? ""} disabled={busy} maxLength={8000} minRows={2}
               onValueChange={note => onDraft(note ? { note, fingerprint: draft?.fingerprint ?? item.currentFingerprint } : undefined)}
               placeholder="What did you check? What uncertainty remains?" />
@@ -206,9 +256,10 @@ export function InvestigationDetail({ item, investigation, nodes, store, run, bu
               <div className="investigation-content">{review.contentSnapshot || "No text snapshot."}</div>
               <CapturedSource label={review.sourceLabel} url={review.sourceUrl} excerpt={review.sourceExcerpt} />
               {review.contentTruncated && <p className="investigation-muted investigation-small">This saved snapshot is an excerpt.</p>}
+              <ReviewedRelationships review={review} item={item} />
               <Disclosure title={"Recorded inputs (" + formatCount(review.inputSnapshots.length) + ")"}>
                 <ul className="investigation-history">{review.inputSnapshots.map(input => <li key={input.nodeId}>
-                  <h4>{input.title}</h4><div className="investigation-content">{input.contentSnapshot || "No text captured."}</div>
+                  <h4>{input.role && roleLabel(input.role) + " · "}{input.title}</h4><div className="investigation-content">{input.contentSnapshot || "No text captured."}</div>
                   <CapturedSource label={input.sourceLabel} url={input.sourceUrl} excerpt={input.sourceExcerpt} />
                   {input.contentTruncated && <p className="investigation-muted investigation-small">Saved excerpt.</p>}
                 </li>)}</ul>

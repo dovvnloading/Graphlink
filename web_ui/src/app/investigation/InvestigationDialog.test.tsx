@@ -83,6 +83,21 @@ describe("Investigation workbench", () => {
     ]);
   });
 
+  it("asks before replacing a typed question with the worked example", async () => {
+    const { user, request } = setup(null);
+    await open(user);
+    const question = screen.getByRole("textbox", { name: "Investigation question" });
+    await user.type(question, "My own question?");
+    const example = screen.getByRole("button", { name: "Try a worked example" });
+    await user.click(example);
+    expect(request).not.toHaveBeenCalled();
+    await user.keyboard("{Escape}");
+    expect(question).toHaveValue("My own question?");
+    await user.click(example);
+    await user.click(screen.getByRole("button", { name: "Use example" }));
+    expect(request).toHaveBeenCalledOnce();
+  });
+
   it("fences question edits against both original fields and retains a rejected draft", async () => {
     const original = investigation();
     const { user, request, update } = setup(original);
@@ -99,6 +114,39 @@ describe("Investigation workbench", () => {
     ]);
     expect(await screen.findByRole("alert")).toHaveTextContent("Question changed.");
     expect(field).toHaveValue("Migrate this year?");
+  });
+
+  it("guards only dirty edits on Escape, scrim and close, then releases the guard after save", async () => {
+    const { user, request } = setup(investigation({ sessionKey: "test" }));
+    const panel = await open(user);
+    await user.click(screen.getByRole("button", { name: "Edit text" }));
+    const field = screen.getByRole("textbox", { name: "Item content" });
+    await user.type(field, " measured");
+    const close = screen.getByRole("button", { name: "Close Investigation" });
+    for (const dismiss of [() => user.keyboard("{Escape}"), () => user.click(close), () => user.click(panel.parentElement!)]) {
+      await dismiss();
+      const warning = await screen.findByRole("dialog", { name: "Discard unsaved edits?" });
+      await user.click(within(warning).getByRole("button", { name: "Keep editing" }));
+      expect(field).toHaveValue("5 concurrent users measured");
+      expect(request).not.toHaveBeenCalled();
+    }
+    await user.click(screen.getByRole("button", { name: "Save text" }));
+    expect(request).toHaveBeenCalledOnce();
+    await user.click(close);
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("allows explicitly discarding a question and keeps nested select Escape local", async () => {
+    const { user, request } = setup(null);
+    await open(user);
+    await user.type(screen.getByRole("textbox", { name: "Investigation question" }), "Unfinished question");
+    await user.click(screen.getByRole("button", { name: "Starting structure" }));
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog", { name: "Discard unsaved edits?" })).toBeNull();
+    await user.keyboard("{Escape}");
+    await user.click(await screen.findByRole("button", { name: "Discard edits" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(request).not.toHaveBeenCalled();
   });
 
   it("opens the canvas-selected item and records an explicit fingerprint-fenced review", async () => {
@@ -160,6 +208,81 @@ describe("Investigation workbench", () => {
     expect(request).toHaveBeenCalledExactlyOnceWith("scene", "removeInvestigationItem", ["a", "fingerprint-a", ""]);
   });
 
+  it("keeps a draft through Graph Runner and requires checking the recalculated inputs", async () => {
+    const state = investigation({ sessionKey: "graph-a", runnableNodeIds: ["a"] });
+    state.items[1].itemKey = "conclusion";
+    const { user, update, request } = setup(state, "c");
+    await open(user);
+    const note = () => screen.getByRole("textbox", { name: "Review note" });
+    await user.type(note(), "First comparison");
+    await user.click(screen.getByRole("button", { name: "Preview affected steps" }));
+    expect(screen.getByTestId("active-overlay")).toHaveTextContent("graph-runner");
+    const updated = structuredClone(state);
+    updated.items[1].currentFingerprint = "recomputed";
+    updated.runnableNodeIds = [];
+    update(makeScene(updated));
+    await open(user);
+    await user.click(screen.getByRole("button", { name: "Conclusion: Keep SQLite" }));
+    expect(note()).toHaveValue("First comparison");
+    expect(screen.getByRole("button", { name: "Record review" })).toBeDisabled();
+    await user.click(screen.getByRole("button", { name: "I checked the updated inputs" }));
+    await user.click(screen.getByRole("button", { name: "Record review" }));
+    expect(request).toHaveBeenCalledExactlyOnceWith("scene", "reviewInvestigationItem", ["c", "recomputed", "First comparison"]);
+    await user.keyboard("{Escape}");
+    await open(user);
+    await user.click(screen.getByRole("button", { name: "Conclusion: Keep SQLite" }));
+    expect(note()).toHaveValue("");
+  });
+
+  it("keeps drafts in this session only, with an explicit discard action", async () => {
+    const state = investigation({ sessionKey: "graph-a" });
+    state.items[0].itemKey = "key-a";
+    const { user, update, request } = setup(state);
+    await open(user);
+    const note = () => screen.getByRole("textbox", { name: "Review note" });
+    await user.type(note(), "Draft A");
+    await user.keyboard("{Escape}");
+    await open(user);
+    expect(note()).toHaveValue("Draft A");
+    await user.click(screen.getByRole("button", { name: "Discard drafts" }));
+    await user.keyboard("{Escape}");
+    expect(note()).toHaveValue("Draft A");
+    await user.click(screen.getByRole("button", { name: "Discard drafts" }));
+    const dialog = await screen.findByRole("dialog", { name: "Discard unrecorded review notes?" });
+    await user.click(within(dialog).getByRole("button", { name: "Discard" }));
+    expect(note()).toHaveValue("");
+    await user.type(note(), "Draft B");
+    const reattached = structuredClone(state);
+    reattached.items[0].itemKey = "key-b";
+    update(makeScene(reattached));
+    expect(note()).toHaveValue("");
+    expect(screen.queryByText("Unsaved review note")).toBeNull();
+    await user.type(note(), "Draft C");
+    await user.click(screen.getByRole("button", { name: "Edit text" }));
+    update(makeScene({ ...reattached, sessionKey: "graph-b" }));
+    expect(screen.queryByRole("textbox", { name: "Item content" })).toBeNull();
+    expect(note()).toHaveValue("");
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it("keeps a pending review locked through close and reopen and restores the draft on failure", async () => {
+    const { user, request } = setup(investigation({ sessionKey: "graph-a" }));
+    let reject!: (reason: Error) => void;
+    request.mockReturnValueOnce(new Promise((_, fail) => { reject = fail; }));
+    await open(user);
+    await user.type(screen.getByRole("textbox", { name: "Review note" }), "Waiting");
+    await user.click(screen.getByRole("button", { name: "Record review" }));
+    await user.keyboard("{Escape}");
+    await open(user);
+    const note = screen.getByRole("textbox", { name: "Review note" });
+    expect(note).toBeDisabled();
+    reject(new Error("Review was rejected."));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Review was rejected.");
+    expect(note).toHaveValue("Waiting");
+    expect(note).toBeEnabled();
+    expect(request).toHaveBeenCalledOnce();
+  });
+
   it("shows old and new inputs while preserving the prior conclusion and hands off only a preview", async () => {
     const state = investigation();
     state.items[0].contentPreview = "500 concurrent users";
@@ -194,6 +317,35 @@ describe("Investigation workbench", () => {
     expect(store.getGraphRunnerRequestedIds()).toEqual(["a", "c"]);
     expect(store.getGraphRunnerRequestScope()).toBe("through");
     expect(request).not.toHaveBeenCalled();
+  });
+
+  it("identifies an indirect reversal before and after review without inventing changes to unrelated links", async () => {
+    const state = investigation();
+    state.items.push(item("t", "evidence", "Load test", "Slow response"), item("d", "claim", "Unrelated", "Other claim"));
+    state.links.push({ id: "t-a", sourceId: "t", targetId: "a", relation: "contradicts" },
+      { id: "a-d", sourceId: "a", targetId: "d", relation: "supports" });
+    const finding = state.items[1];
+    finding.reviewStatus = "needs_review";
+    finding.reviewHistory = [{ reviewedAt: "2026-12-09T12:00:00Z", fingerprint: "old", note: "Baseline",
+      contentSnapshot: finding.contentPreview, contentTruncated: false, inputSnapshots: [state.items[0], state.items[2]].map(row => ({
+        nodeId: row.nodeId, title: row.title, fingerprint: row.currentFingerprint, role: row.role, contentTruncated: false,
+        sourceLabel: "", sourceUrl: "", sourceExcerpt: "", contentSnapshot: row.contentPreview,
+      })), relationshipSnapshots: [state.links[0], { sourceId: "t", targetId: "a", relation: "supports" }] }];
+    const { user } = setup(state, "c");
+    await open(user);
+    const changes = screen.getByRole("list", { name: "Relationship changes" });
+    expect(changes).toHaveTextContent("Removed Load test supports Concurrent users");
+    expect(changes).toHaveTextContent("Added Load test contradicts Concurrent users");
+    expect(changes).not.toHaveTextContent("Unrelated");
+    await user.click(screen.getByRole("button", { name: "Inspect inputs (2)" }));
+    const inputs = screen.getByRole("region", { name: "Inspect inputs (2)" });
+    expect(inputs).toHaveTextContent("Slow response");
+    expect(inputs).not.toHaveTextContent("Other claim");
+    await user.click(screen.getByRole("button", { name: "Review history (1)" }));
+    await user.click(screen.getByRole("button", { name: "Recorded relationships (2)" }));
+    const old = screen.getByRole("region", { name: "Recorded relationships (2)" });
+    expect(old).toHaveTextContent("Load test supports Concurrent users");
+    expect(old).not.toHaveTextContent("contradicts");
   });
 
   it("shows the latest recorded context and source even when the clock went backwards", async () => {

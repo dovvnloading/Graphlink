@@ -214,6 +214,7 @@ WIRE_DEFAULTS: dict[str, Any] = {
     "builderAwaitingToolApproval": False,
     "builderApprovalToolName": "",
     "builderApprovalSummary": "",
+    "builderApprovalId": "",
     "builderStatusDetail": "",
     "harnessGoal": "",
     "harnessReply": "",
@@ -667,6 +668,7 @@ _STATE_FIELDS: dict[type, tuple[_Entry, ...]] = {
         ("builderAwaitingToolApproval", "builder_awaiting_tool_approval"),
         ("builderApprovalToolName", "builder_approval_tool_name"),
         ("builderApprovalSummary", "builder_approval_summary"),
+        ("builderApprovalId", "builder_approval_id"),
         ("builderStatusDetail", "builder_status_detail"),
     ),
     # PLAN-2026-08-24 H1: the conversation history deliberately does NOT
