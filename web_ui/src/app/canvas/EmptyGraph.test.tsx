@@ -7,19 +7,28 @@ import type { SceneStore } from "./sceneStore";
 
 function OpenProbe() {
   const overlays = useOverlays();
-  return <span data-testid="switcher-open">{String(overlays.isOpen("quick-switcher"))}</span>;
+  return <><span data-testid="switcher-open">{String(overlays.isOpen("quick-switcher"))}</span>
+    <span data-testid="investigation-open">{String(overlays.isOpen("investigation"))}</span></>;
 }
 
-function renderEmpty() {
+function renderEmpty(question?: string) {
   const store = {
     getSpawnPoint: () => ({ x: 0, y: 0 }), addNote: vi.fn(), addTable: vi.fn(),
     loadSampleWorkspace: vi.fn(), openModelTaskSettings: vi.fn(),
   } as unknown as SceneStore;
-  render(<OverlayProvider><EmptyGraph store={store} /><OpenProbe /></OverlayProvider>);
+  render(<OverlayProvider><EmptyGraph store={store} question={question} /><OpenProbe /></OverlayProvider>);
   return store;
 }
 
 describe("EmptyGraph", () => {
+  it("starts with a question and opens the investigation without a model", async () => {
+    const user = userEvent.setup();
+    renderEmpty();
+    expect(screen.getByRole("heading", { name: "What do you want to figure out?" })).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Start an investigation" }));
+    expect(screen.getByTestId("investigation-open")).toHaveTextContent("true");
+  });
+
   it("lists real keyboard shortcuts discovered from the shortcut resolver", () => {
     renderEmpty();
     const hints = screen.getByRole("list", { name: "Keyboard shortcuts" });
@@ -29,6 +38,14 @@ describe("EmptyGraph", () => {
     expect(screen.getByRole("group", { name: "Ctrl+K" })).toBeInTheDocument();
     expect(screen.getByRole("group", { name: "Ctrl+P" })).toBeInTheDocument();
     expect(screen.getByRole("group", { name: "Ctrl+L" })).toBeInTheDocument();
+  });
+
+  it("resumes a question-only investigation instead of offering a new one", async () => {
+    const user = userEvent.setup();
+    renderEmpty("Which database fits?");
+    expect(screen.getByText("Which database fits?")).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Continue investigation" }));
+    expect(screen.getByTestId("investigation-open")).toHaveTextContent("true");
   });
 
   it("opens the quick switcher's recent chats from the empty canvas", async () => {

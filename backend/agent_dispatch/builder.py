@@ -52,11 +52,13 @@ class BuilderDispatchOps(DispatcherParts):
             from backend.builder import register_builder_control_tools
             from backend.tools import ToolRegistry
             from backend.tools_graph import register_graph_tools, register_run_node_tool
+            from backend.tools_investigation import register_investigation_tools
             from backend.tools_knowledge import register_knowledge_tools
             from backend.tools_fal import register_fal_tools
 
             registry = ToolRegistry()
             register_graph_tools(registry, document, self._settings_manager)
+            register_investigation_tools(registry, document)
             register_run_node_tool(registry, document, self)
             # SECURITY-FIX: document scopes knowledge.search to THIS
             # session's own current workspace - see that tool's own
@@ -224,12 +226,21 @@ class BuilderDispatchOps(DispatcherParts):
         cancel_event = threading.Event()
 
         async def _finalize() -> None:
+            if node.pending_request_id not in (None, handle.request_id):
+                return
             if node.state.builder_status in ("planning", "running", "awaiting_start"):
                 node.state.builder_status = "stopped"
                 node.state.builder_status_detail = "Stopped by user."
+                # Match the saved-plan convention for unfinished work. The
+                # stopped run is terminal, even if the worker is unwinding.
+                for step in node.state.plan_steps:
+                    if step.get("status") == "running":
+                        step["status"] = "failed"
+                        step["detail"] = "Stopped before completion."
             node.state.builder_awaiting_tool_approval = False
             node.state.builder_approval_tool_name = ""
             node.state.builder_approval_summary = ""
+            node.state.builder_approval_id = ""
             if node.pending_request_id == handle.request_id:
                 node.pending_request_id = None
             await bus.publish("scene")
@@ -238,11 +249,16 @@ class BuilderDispatchOps(DispatcherParts):
             "builder", node_id=plan_node_id, cancel_event=cancel_event, finalize=_finalize,
         )
         request_id = handle.request_id
+        # Protect against undo or competing edits before the new task starts.
+        node.pending_request_id = request_id
+        node.state.builder_status = "planning" if phase == "plan" else "running"
 
         async def _run() -> None:
             from backend import builder as builder_module
 
             try:
+                if cancel_event.is_set() or self._runs.get(request_id) is None:
+                    return
                 if phase == "plan":
                     await self._run_builder_planning(
                         bus, notifications_state, document, node, request_id, cancel_event,
@@ -259,6 +275,12 @@ class BuilderDispatchOps(DispatcherParts):
                     )
             finally:
                 self._runs.release(request_id)
+                if node.pending_request_id == request_id and not cancel_event.is_set():
+                    # A failure during registry setup can precede run_build.
+                    node.pending_request_id = None
+                    node.state.builder_status = "failed"
+                    node.state.builder_status_detail = "The build could not start. Check the configuration and try again."
+                    await bus.publish("scene")
 
         self._runs.attach_task(handle, asyncio.create_task(_run()))
         return request_id

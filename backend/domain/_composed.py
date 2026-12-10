@@ -29,6 +29,7 @@ from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from backend.domain.model import SceneEdge, SceneNode
+    from backend.domain.investigation import InvestigationState
 
 
 class SceneDocumentParts:
@@ -41,6 +42,7 @@ class SceneDocumentParts:
     """
 
     if TYPE_CHECKING:
+        investigation: InvestigationState | None
         # Core graph state, held on SceneDocument itself.
         nodes: dict[str, SceneNode]
         edges: dict[str, SceneEdge]

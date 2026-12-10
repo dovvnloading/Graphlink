@@ -128,8 +128,8 @@ async def autosave_tick(
     a manual Save - see session_save.py's _serialize_plugin_node for the
     actual check. `None` (this parameter's own default) preserves the
     exact prior ungated behavior."""
-    if canvas_document.unrestored_node_count:
-        # loadChat already warned that this graph has unresolved nodes.
+    if canvas_document.has_incomplete_restore():
+        # loadChat already warned that this graph was only partially restored.
         # Avoid a noisy error notification every 30 seconds: neither a
         # manual Save nor an autosave may overwrite its original row.
         return

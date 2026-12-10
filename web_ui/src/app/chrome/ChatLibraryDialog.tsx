@@ -141,7 +141,7 @@ export function ChatLibraryDialog({ transport, store }: { transport: WsTransport
   async function confirmDiscard(): Promise<boolean> {
     return askConfirm({
       title: "Discard incomplete chat?",
-      body: "Some plugin nodes could not be restored. Discarding the incomplete on-screen copy will not save its changes. The original saved chat, including its missing plugin nodes, remains unchanged.",
+      body: "Some nodes or investigation data could not be restored. Discarding the incomplete copy loses any edits you made to it. The original saved chat remains unchanged.",
       confirmLabel: "Discard incomplete copy",
       destructive: true,
     });

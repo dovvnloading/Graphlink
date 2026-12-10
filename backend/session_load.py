@@ -217,6 +217,7 @@ from backend.harness.shell_isolation import normalize_execution_profile
 # from the domain package directly, as session_save.py does.
 from backend.domain.table_workflows import restore_table_data
 from backend.domain.graph_run_history import restore_graph_runs
+from backend.domain.investigation_storage import restore_investigation
 from backend.domain.node_states import (
     ARTIFACT_MAX_CHARS, ChartState, FrameState, NoteState, FalMediaState, ModelState, ModelTextBinding,
     NodeState, PersistedPluginState, PluginStateSnapshot, science_reference_or_none,
@@ -701,13 +702,14 @@ def _restore_image_payload(payload: dict[str, Any], document: SceneDocument) -> 
     # is what lets the externalization roll out without a destructive
     # migration over real user data.
     image_bytes = b""
-    mime_type = "image/png"
+    # Both inline images and external references contribute the MIME type
+    # to reviewed evidence. Older inline payloads implicitly used PNG.
+    mime_type = str(payload.get("mime_type") or "image/png")
     asset_ref = payload.get("asset_ref")
     if asset_store is not None and isinstance(asset_ref, str) and asset_ref:
         stored = asset_store.get(asset_ref)
         if stored is not None:
             image_bytes = stored
-            mime_type = str(payload.get("mime_type") or "image/png")
         else:
             # A ref the store has never seen degrades to "this image does not
             # render", never to "this chat will not load" - the conversation is
@@ -718,7 +720,7 @@ def _restore_image_payload(payload: dict[str, Any], document: SceneDocument) -> 
             # next save overwrite it with an empty inline payload and lose the
             # picture for good.
             node.state.unresolved_asset_ref = asset_ref
-            node.state.unresolved_asset_mime_type = str(payload.get("mime_type") or "image/png")
+            node.state.unresolved_asset_mime_type = mime_type
 
     if not image_bytes:
         raw_b64 = payload.get("image_bytes")
@@ -783,6 +785,13 @@ def _restore_web_payload(payload: dict[str, Any]) -> SceneNode:
         ),
         WebResearchState,
     )
+    # A failed refresh retains the prior answer. Never infer success from
+    # that answer after a reload. Restore a local banner, not raw diagnostics.
+    outcome = payload.get("incomplete_run")
+    if outcome in ("failed", "cancelled", "interrupted"):
+        node.state.research_stage = "failed" if outcome == "failed" else "cancelled"
+        detail = "failed" if outcome == "failed" else f"was {outcome}"
+        node.state.research_error = f"The last research run {detail}. Run it again to refresh the result."
     research_result = payload.get("research_result")
     if isinstance(research_result, dict) and research_result:
         node.state.research_result = _snake_to_camel_deep(research_result)
@@ -1059,6 +1068,8 @@ def _restore_code_sandbox_payload(payload: dict[str, Any]) -> SceneNode:
             code_sandbox_code=str(payload.get("code", "")),
             code_sandbox_output=str(payload.get("output", "")),
             code_sandbox_analysis=str(payload.get("analysis", "")),
+            code_sandbox_error=("The last run did not complete. Run the script again to refresh the result."
+                                if payload.get("incomplete_run") is True else ""),
             # ADR-005 stage 5.3 (review-fix): self-healing - a blank/missing
             # sandbox_id used to fall back to "" (routing to the shared
             # "default" bucket); minting a fresh id here instead means two
@@ -1471,7 +1482,9 @@ def _restore_node(
         parent_new_id = all_nodes_map.get(parent_index) if isinstance(parent_index, int) else None
         # A directly generated table report has no conversation ancestor.
         table_report = node_type == "artifact" and payload.get("table_generated") is True
-        if parent_new_id is None and not table_report:
+        # Detached cards in new saves have explicit opt-in. Keep rejecting
+        # dangling parent indexes in legacy files that lack this marker.
+        if parent_new_id is None and not table_report and payload.get("restore_without_parent") is not True:
             return None, None
 
     try:
@@ -2505,12 +2518,31 @@ def _restore_chat_into_document(
                     if isinstance(saved_id, str) and saved_id:
                         by_payload_id[saved_id] = restored_id
     document.graph_runs = restore_graph_runs(chat_data.get("graph_runs"), by_payload_id)
+    if chat_data.get("investigation") is not None:
+        # The generic map is last-write-wins. Never let a duplicate ID in
+        # an imported graph attach evidence or a review to the wrong node.
+        counts = Counter(
+            row["id"] for rows in (node_payloads, notes_data, chat_data.get("charts"),
+                                   chat_data.get("frames"), chat_data.get("containers"))
+            if isinstance(rows, list) for row in rows if isinstance(row, dict) and isinstance(row.get("id"), str)
+        )
+        unique_ids = {old: new for old, new in by_payload_id.items() if counts[old] == 1}
+        document.investigation = restore_investigation(chat_data["investigation"], unique_ids, protect_history=True)
+        document.unrestored_investigation = document.investigation is None
 
     from graphlink_plugins.mcp_connect.core import remap_sources as remap_mcp_sources
     remap_mcp_sources(document, by_payload_id)
     from backend.workflow.canvas import remap_sources as remap_workflow_sources
     remap_workflow_sources(document, by_payload_id)
     restore_table_data(document.nodes, by_payload_id, chat_data.get("table_sources"), chat_data.get("table_outputs"))
+    if document.investigation is not None:
+        # SQL notes have no title column. Apply their saved labels after
+        # table restoration assigns its generic Table / Grouped table names.
+        # Preserve full titles already persisted by document/plugin nodes.
+        titled = {new for index, new in all_nodes_map.items() if node_payloads[index].get("title")}
+        for item in document.investigation.items:
+            if item.title and item.node_id in document.nodes and item.node_id not in titled:
+                document.nodes[item.node_id].title = item.title
     _remap_model_sources(document, by_payload_id)
     _restore_note_text_inputs(document, chat_data.get("note_text_inputs"), by_payload_id)
     _restore_note_model_inputs(document, chat_data.get("note_model_inputs"), by_payload_id)

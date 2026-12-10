@@ -77,6 +77,7 @@ const CommandPalette = lazy(() => import("./chrome/CommandPalette").then((m) => 
 const OrganizationDialog = lazy(() => import("./chrome/OrganizationDialog").then((m) => ({ default: m.OrganizationDialog })));
 const WorkflowLibraryDialog = lazy(() => import("./chrome/WorkflowLibraryDialog").then((m) => ({ default: m.WorkflowLibraryDialog })));
 const GraphRunnerDialog = lazy(() => import("./chrome/GraphRunnerDialog").then((m) => ({ default: m.GraphRunnerDialog })));
+const InvestigationDialog = lazy(() => import("./investigation/InvestigationDialog").then((m) => ({ default: m.InvestigationDialog })));
 const WorkflowHistoryDialog = lazy(() => import("./chrome/WorkflowHistoryDialog").then((m) => ({ default: m.WorkflowHistoryDialog })));
 const DiagnosticsDialog = lazy(() =>
   import("./chrome/DiagnosticsDialog").then((m) => ({ default: m.DiagnosticsDialog })),
@@ -501,6 +502,9 @@ function AppShell() {
                   </LazySurface>
                   <LazySurface overlayName="graph-runner">
                     <GraphRunnerDialog store={sceneStore} />
+                  </LazySurface>
+                  <LazySurface overlayName="investigation">
+                    <InvestigationDialog store={sceneStore} />
                   </LazySurface>
                   <LazySurface overlayName="run-history">
                     <WorkflowHistoryDialog store={sceneStore} />

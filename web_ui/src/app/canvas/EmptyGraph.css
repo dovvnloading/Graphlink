@@ -5,12 +5,24 @@
   left: 50%;
   transform: translate(-50%, -50%);
   z-index: var(--gl-z-canvas-hud);
+  width: 680px;
   max-width: 90%;
+  max-height: 90%;
+  overflow: auto;
   color: var(--gl-surface-text-primary);
   text-align: center;
 }
+.empty-graph .gl-empty-state-body {
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+}
+.empty-graph .gl-empty-state-actions { flex-wrap: wrap; }
 .empty-graph-secondary {
   display: flex;
+  flex-wrap: wrap;
   justify-content: center;
   gap: var(--gl-space-2);
   margin-top: var(--gl-space-3);

@@ -75,6 +75,7 @@ from backend.domain.node_access import is_node_of, require_node
 from backend.domain.node_states import ChatState, CodeState, FrameState, NodeState
 from backend.domain.node_wire import node_wire
 from backend.domain.staleness import scene_staleness
+from backend.domain.investigation import InvestigationState, investigation_payload
 from backend.domain.table_workflows import TableOps, TableReadCache
 from backend.domain.nodes_agent_runs import AgentRunOps
 from backend.domain.nodes_code_review import CodeReviewOps
@@ -239,6 +240,9 @@ class SceneDocument(
     # original saved database row. Not persisted or published: this is a
     # per-load safety latch reset by clear_for_load/newChat.
     unrestored_node_count: int = 0
+    # A graph from a newer version can have every node present and still
+    # be missing its investigation. Protect that graph on all write paths.
+    unrestored_investigation: bool = False
     # The active workspace for this scene's knowledge/tools and for the NEXT
     # new graph's insert. A standalone SceneDocument may start with None;
     # register_chat_library assigns the real Default workspace on session
@@ -254,6 +258,13 @@ class SceneDocument(
     # one branch's indexed passages from being mistaken for another's.
     branch_index_sources: dict[str, str] = field(default_factory=dict)
     graph_runs: list[dict[str, Any]] = field(default_factory=list)
+    investigation: InvestigationState | None = None
+    # Local review drafts belong to one open graph. They must survive a
+    # calculation, but never follow a recycled node ID into a new workspace.
+    investigation_session_key: str = field(default_factory=lambda: uuid.uuid4().hex, repr=False, compare=False)
+    _investigation_note_cache: dict[str, tuple[tuple, tuple[str, str, str]]] = field(
+        default_factory=dict, repr=False, compare=False,
+    )
     graph_run_epoch: uuid.UUID = field(default_factory=uuid.uuid4, repr=False, compare=False)
     # ADR-014 stage 14.2: the live-wire half of the Plugin SDK's generic
     # persistence seam - keyed by a plugin's ALREADY-namespaced node kind
@@ -414,7 +425,7 @@ class SceneDocument(
         edges = {edge_id: self._edge_wire(e) for edge_id, e in self.edges.items()}
         pins = self._pins_wire()
         view = self._view_wire()
-        meta = self._meta_wire()
+        meta = self._meta_wire(stale)
         previous_nodes = self._published_nodes
         previous_edges = self._published_edges
         previous_view = self._published_view
@@ -448,9 +459,12 @@ class SceneDocument(
             ops.append({"op": "setMeta", "meta": meta})
         return ops
 
+    def has_incomplete_restore(self) -> bool:
+        return bool(self.unrestored_node_count or self.unrestored_investigation)
+
     def has_authored_content(self) -> bool:
-        """Whether the canvas contains nodes or independently authored navigation pins."""
-        return bool(self.nodes or self.pins.records)
+        """A question or a navigation pin can exist before the first node."""
+        return bool(self.nodes or self.pins.records or self.investigation is not None)
 
     # -- nodes -------------------------------------------------------------
 
@@ -513,8 +527,12 @@ class SceneDocument(
         self.current_chat_id = None
         self.current_workspace_id = None
         self.unrestored_node_count = 0
+        self.unrestored_investigation = False
         self.branch_index_sources.clear()
         self.graph_runs.clear()
+        self.investigation = None
+        self.investigation_session_key = uuid.uuid4().hex
+        self._investigation_note_cache.clear()
         self.graph_run_epoch = uuid.uuid4()
         # ADR-010 stage 10.1: undo history does NOT survive a session load.
         # Every command in it references node/edge ids from the document
@@ -1105,7 +1123,7 @@ class SceneDocument(
             for p in self.pins.records
         ]
 
-    def _meta_wire(self) -> dict[str, Any]:
+    def _meta_wire(self, stale: dict[str, str] | None = None) -> dict[str, Any]:
         """The document-level "meta" fields (everything on the wire that
         isn't a node/edge/pin/view-position) - ADR-003 stage 3.4's setMeta
         patch op carries this SAME whole blob (not a partial diff), matching
@@ -1138,6 +1156,7 @@ class SceneDocument(
             "canRedo": self.can_redo(),
             "undoLabel": self.undo_label(),
             "redoLabel": self.redo_label(),
+            "investigation": investigation_payload(self, stale=stale),
         }
 
     def scene_payload(self) -> dict[str, Any]:
@@ -1151,7 +1170,7 @@ class SceneDocument(
             ],
             "edges": [self._edge_wire(e) for e in self.edges.values()],
             "pins": self._pins_wire(),
-            **self._meta_wire(),
+            **self._meta_wire(stale),
             # R6.3: canvas view state - see these fields' own comments on
             # SceneDocument.
             **self._view_wire(),

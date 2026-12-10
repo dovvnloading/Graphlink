@@ -21,6 +21,9 @@ import { OverlayProviderIfMissing, useOverlays } from "../overlays/overlays";
 import { ChatRerunDialog } from "./ChatRerunDialog";
 import { RunBoundNodesContext } from "./RunBoundNodesContext";
 import { WorkflowCanvasProvider, WorkflowCanvasProgress } from "./WorkflowCanvasContext";
+import { InvestigationCanvasProvider } from "../investigation/InvestigationCanvasContext";
+import { investigationRelations } from "../investigation/investigationPresentation";
+import { Button } from "../ui/Button";
 import type { WorkflowScope } from "./workflowRunTypes";
 // ADR-019: the node views are lazily imported, one chunk per kind - see
 // lazyNodeViews.tsx for why the Suspense boundary is per node rather than
@@ -930,18 +933,10 @@ function makePlanFns(id: string, liveRef: { current: DispatcherLive }) {
       const { n, store } = liveRef.current;
       if (n.pendingRequestId) store.cancelBuilderRun(n.pendingRequestId);
     },
-    // Zero-argument approve/deny closed over the CURRENT snapshot's
-    // pendingRequestId - the CodeExecutionApprovalPanel posture: the
-    // panel structurally cannot name a different request than the one
-    // this row shows.
-    onApproveTool: () => {
-      const { n, store } = liveRef.current;
-      if (n.pendingRequestId) store.approveBuilderTool(n.pendingRequestId);
-    },
-    onDenyTool: () => {
-      const { n, store } = liveRef.current;
-      if (n.pendingRequestId) store.denyBuilderTool(n.pendingRequestId);
-    },
+    // The decision belongs to the rendered panel. Reading either identifier
+    // from liveRef could silently retarget a late click to the next prompt.
+    onApproveTool: (runId: string, approvalId: string) => liveRef.current.store.approveBuilderTool(runId, approvalId),
+    onDenyTool: (runId: string, approvalId: string) => liveRef.current.store.denyBuilderTool(runId, approvalId),
     // ADR-008 stage 8.4: "undo this build" - the ADR-010 stage-10.5
     // machinery (scene/undoRun) finally gets its affordance. Keyed on the
     // ROW's builderRunId, not pendingRequestId: the run is over when this
@@ -1724,6 +1719,7 @@ export function toFlowNodes(
           builderAwaitingToolApproval: n.builderAwaitingToolApproval,
           builderApprovalToolName: n.builderApprovalToolName,
           builderApprovalSummary: n.builderApprovalSummary,
+          builderApprovalId: n.builderApprovalId,
           builderStatusDetail: n.builderStatusDetail,
           isCollapsed: n.isCollapsed,
           pendingRequestId: n.pendingRequestId ?? null,
@@ -2030,6 +2026,7 @@ export function toFlowNodes(
           isBranchComparison: n.isBranchComparison,
           compareSourceNodeIds: n.itemIds,
           targetId: n.id,
+          title: n.title,
           tableStore: n.isTableSource ? store : undefined,
           tableOutput: n.tableOutputVersion ? { node: n, store } : undefined,
           textInputSourceId: n.textInputSourceId,
@@ -2685,6 +2682,21 @@ export function toFlowEdges(scene: SceneState, hoveredEdgeId: string | null): Ed
       edge.style = { opacity: FADED_CONNECTION_OPACITY };
     flowEdges.push(edge);
   }
+  // Evidence relationships are a display projection. They never enter
+  // scene.edges, chat ancestry, or executable input bindings.
+  for (const link of scene.investigation?.links ?? []) {
+    if (!nodesById.has(link.sourceId) || !nodesById.has(link.targetId)
+      || dockedNodeIds.has(link.sourceId) || dockedNodeIds.has(link.targetId)
+      || collapsedHiddenIds.has(link.sourceId) || collapsedHiddenIds.has(link.targetId)) continue;
+    const relation = investigationRelations.find(option => option.value === link.relation)?.label ?? "Informs";
+    const id = `investigation:${link.id}`;
+    flowEdges.push({
+      id, source: link.sourceId, target: link.targetId, data: { role: "investigation" },
+      deletable: false,
+      ariaLabel: `${nodesById.get(link.sourceId)?.title} ${relation.toLowerCase()} ${nodesById.get(link.targetId)?.title}`,
+      style: scene.fadeConnectionsEnabled && id !== hoveredEdgeId ? { opacity: FADED_CONNECTION_OPACITY } : undefined,
+    });
+  }
   return flowEdges;
 }
 
@@ -3190,18 +3202,24 @@ function CanvasInner({
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Delete" && event.key !== "Backspace") return;
-      if (selectedConnectionId === null) return;
+      if (selectedConnectionId === null || overlays.openSurface || event.defaultPrevented) return;
       const target = event.target as HTMLElement | null;
       // Never while typing.
       if (target && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName))) return;
       const connection = edges.find((edge) => edge.id === selectedConnectionId);
-      if (connection?.data?.role === "text-input") store.unbindNoteTextInput(connection.target);
+      if (connection?.data?.role === "investigation") {
+        // Semantic relationship edits are reviewed in their own inspector,
+        // never routed through structural removeEdges.
+        event.preventDefault();
+        store.setSelectedNodeId(connection.target);
+        overlays.open("investigation", "dialog");
+      } else if (connection?.data?.role === "text-input") store.unbindNoteTextInput(connection.target);
       else if (connection && connection.data?.role !== "table-input") store.removeEdges([connection.id]);
       setSelectedConnectionId(null);
     };
     document.addEventListener("keydown", onKeyDown);
     return () => document.removeEventListener("keydown", onKeyDown);
-  }, [edges, selectedConnectionId, store]);
+  }, [edges, selectedConnectionId, store, overlays]);
 
   // The spawn point for anything created with nothing selected - the plugin
   // picker's own creation path. Registered as a PROVIDER rather than a
@@ -3230,10 +3248,19 @@ function CanvasInner({
     return () => store.setViewportCenterProvider(null);
   }, [screenToFlowPosition, store]);
 
+  const selectedInvestigationLink = scene.investigation?.links.find(link => `investigation:${link.id}` === selectedConnectionId);
   const canvasHud = (
     <>
       <ViewportDock hasNodes={scene.nodes.length > 0} />
       <SceneMinimap store={store} />
+      {selectedInvestigationLink && <div className="investigation-connection-detail" role="region" aria-label="Investigation relationship">
+        <Icon name="link" size="sm" />
+        <span>{scene.nodes.find(node => node.id === selectedInvestigationLink.sourceId)?.title} {investigationRelations.find(option => option.value === selectedInvestigationLink.relation)?.label.toLowerCase()} {scene.nodes.find(node => node.id === selectedInvestigationLink.targetId)?.title}</span>
+        <Button size="sm" variant="ghost" onClick={() => {
+          store.setSelectedNodeId(selectedInvestigationLink.targetId);
+          overlays.open("investigation", "dialog");
+        }}>Inspect relationship</Button>
+      </div>}
     </>
   );
 
@@ -3249,6 +3276,7 @@ function CanvasInner({
       data-testid="scene-canvas"
     >
       <RunBoundNodesContext.Provider value={openBoundNodes}>
+      <InvestigationCanvasProvider store={store}>
       <WorkflowCanvasProvider store={store} enabled={scene.nodes.some(node =>
         !!node.textInputSourceId || !!node.tableInputSourceId || node.kind === "model" ||
         node.kind === "mcp_connect.tool" || node.kind === "graph_runner.workflow" || isScienceKind(node.kind))}>
@@ -3301,7 +3329,9 @@ function CanvasInner({
         // fitView's one-shot initial auto-fit at an arbitrary zoom level.
         minZoom={0.1}
         maxZoom={2.5}
-        deleteKeyCode={DELETE_KEY_CODES}
+        // React Flow listens on document. A dialog or selected connection
+        // owns Delete, even when a canvas node is still selected behind it.
+        deleteKeyCode={overlays.openSurface || selectedConnectionId !== null ? null : DELETE_KEY_CODES}
         proOptions={PRO_OPTIONS}
         defaultEdgeOptions={DEFAULT_EDGE_OPTIONS}
         /*
@@ -3425,10 +3455,11 @@ function CanvasInner({
           </ViewportPortal>
         )}
       </ReactFlow>
-      {scene.nodes.length === 0 && <EmptyGraph store={store} />}
+      {scene.nodes.length === 0 && <EmptyGraph store={store} question={scene.investigation?.question} />}
       <ChatRerunDialog store={store} nodeId={rerunNodeId} onRunBoundNodes={openBoundNodes} />
       </ScientificWorkspace>
       </WorkflowCanvasProvider>
+      </InvestigationCanvasProvider>
       </RunBoundNodesContext.Provider>
     </div>
   );

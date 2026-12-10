@@ -229,6 +229,38 @@ class TestRunResearch:
         node.content = "solar output trends 2025"
         return node
 
+    @pytest.mark.parametrize("change", ["query", "context", "target", "action"])
+    def test_research_consent_cannot_follow_changed_inputs_or_another_call(self, monkeypatch, change):
+        from backend.tools_graph import run_node_pending_disclosure
+        from graphlink_plugins.web_research import service as wr_service
+
+        document, _, registry = make_setup()
+        node = self._seed_research(document)
+        other = self._seed_research(document)
+        invoked = []
+        monkeypatch.setattr(wr_service.WebResearchService, "run", lambda self, request, **kw: invoked.append(request))
+        call = ToolCall("ask", "run_node", {"node_id": node.id})
+        disclosed = []
+
+        async def approve(prompt):
+            disclosed.append(run_node_pending_disclosure(document, prompt))
+            if change == "query":
+                node.content = "changed query"
+            elif change == "context":
+                parent = document._branch_parent_edge(node.id)
+                document.update_chat_node_content(parent.source, "changed parent message")
+            elif change == "target":
+                prompt.arguments["node_id"] = other.id
+            else:
+                call.arguments["action"] = "research"
+            return True
+
+        ctx = RunContext(ALL_SCOPES | {"net.fetch"}, approve, session_grants={"run_node"})
+        result = asyncio.run(registry.invoke(call, ctx))
+        assert disclosed == ["will search the web for:\nsolar output trends 2025"]
+        assert result.is_error and "changed" in result.content
+        assert not invoked and not node.pending_request_id and not other.pending_request_id
+
     def test_research_runs_the_service_and_lands_results_on_the_node(self, monkeypatch):
         from graphlink_plugins.web_research import service as wr_service
         from graphlink_plugins.web_research.domain import ResearchResult, ResearchSource
@@ -457,6 +489,53 @@ class TestRunNodeSchema:
 
 
 class TestGuards:
+    @pytest.mark.parametrize("change", ["disclosure", "caller", "text", "review", "replaced"])
+    def test_delete_does_not_apply_to_a_changed_target(self, change):
+        from copy import deepcopy
+
+        from backend.domain.investigation import (
+            add_investigation_note, investigation_payload, review_investigation_item, start_investigation,
+        )
+
+        document, _, registry = make_setup()
+        start_investigation(document, "What changed?")
+        first = add_investigation_note(document, "evidence", "First", "Original")
+        second = add_investigation_note(document, "evidence", "Second", "Other")
+        call = ToolCall("delete", "graph.delete_node", {"node_id": first})
+
+        async def approve(prompt):
+            if change == "disclosure":
+                prompt.arguments["node_id"] = second
+            elif change == "caller":
+                call.arguments["node_id"] = second
+            elif change == "text":
+                document.set_note_content(first, "A newer finding")
+            elif change == "review":
+                row = investigation_payload(document)["items"][0]
+                review_investigation_item(document, first, row["currentFingerprint"])
+            else:
+                document.nodes[first] = deepcopy(document.nodes[first])
+            return True
+
+        result = asyncio.run(registry.invoke(call, RunContext(ALL_SCOPES, approve)))
+        assert result.is_error and "changed" in result.content
+        assert set(document.nodes) == {first, second}
+        assert not document.command_log
+
+    def test_delete_allows_unrelated_edits_and_moving_the_same_card(self):
+        document, _, registry = make_setup()
+        original = document.add_note(0, 0)
+        other = document.add_note(0, 0)
+
+        async def approve(prompt):
+            original.y += 40
+            document.set_note_content(other.id, "Keep this edit")
+            return True
+
+        call = ToolCall("delete", "graph.delete_node", {"node_id": original.id})
+        assert not asyncio.run(registry.invoke(call, RunContext(ALL_SCOPES, approve))).is_error
+        assert list(document.nodes) == [other.id] and other.content == "Keep this edit"
+
     def test_a_busy_node_is_refused(self):
         document, dispatcher, registry = make_setup()
         node = document.add_chat_node(0, 0, "q", True)

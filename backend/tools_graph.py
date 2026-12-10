@@ -39,6 +39,7 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import Callable
+from copy import deepcopy
 from typing import Any
 
 from backend.domain.graph import SceneDocument, SceneError
@@ -506,6 +507,12 @@ def make_connect_handler(document: SceneDocument):
     return handler
 
 
+def _tracked_write(document: SceneDocument, call: ToolCall) -> bool:
+    state = document.investigation
+    node_id = str(call.arguments.get("node_id") or "")
+    return state is not None and any(item.node_id == node_id for item in state.items)
+
+
 def make_set_node_content_handler(document: SceneDocument):
     async def handler(call: ToolCall, ctx: RunContext) -> ToolResult:
         node_id = str(call.arguments.get("node_id") or "")
@@ -737,8 +744,7 @@ def make_delete_node_handler(document: SceneDocument, dispatcher):
     branch has to be dismantled deliberately, leaf-first. That is also why
     it registers approval="always" rather than "once" - create/connect are
     additive and obvious in hindsight, but a delete destroys content the
-    user may not have read yet, so every one prompts (the fingerprint means
-    a genuinely repeated identical call in one run still only asks once).
+    user may not have read yet, so every one prompts, including repeated calls.
 
     Live-resource teardown reuses backend/api/intents_nodes.py's own
     _capture_live_run_teardown + disposal sequence rather than reimplementing
@@ -1161,9 +1167,54 @@ def register_run_node_tool(registry: ToolRegistry, document: SceneDocument, disp
     node); the kind-specific execution scope is enforced dynamically inside
     the handler per the ADR's "run_node additionally carries the scope of
     what it runs"."""
+    async def guard_action(call: ToolCall, _ctx: RunContext):
+        # Even a chart/reply proposal could be changed into a research call
+        # while parked. Bind all actions to the requested node and arguments.
+        node_id = call.arguments.get("node_id")
+        if not isinstance(node_id, str) or node_id not in document.nodes:
+            return f"Unknown node: {node_id!r}."
+        proposal = deepcopy(call.arguments)
+        original = document.nodes[node_id]
+        kind = original.kind
+        deleting = call.name == "graph.delete_node"
+        tracked = deleting and _tracked_write(document, call)
+        investigation = document.investigation if tracked else None  # immutable, don't copy the review history
+        if deleting:
+            if set(proposal) != {"node_id"}:
+                return "Provide only the node_id to delete."
+
+            def material():
+                # Deletion also discards typed results, history and edges.
+                # Moving or collapsing a card is not a new deletion target.
+                return (original.title, original.content, original.history, original.state, original.item_ids,
+                        original.pending_request_id,
+                        [e for e in document.edges.values() if node_id in (e.source, e.target)])
+        elif kind == "web_research":
+            def material():
+                # The service receives both the disclosed query and its branch.
+                parent = document._branch_parent_edge(node_id)
+                return (original.content, document.chat_branch_history(parent.source) if parent else [])
+        else:
+            def material():
+                return _readable_node_content(original)
+
+        snapshot = deepcopy(material())
+
+        def unchanged():
+            if call.arguments != proposal or document.nodes.get(node_id) is not original or original.kind != kind:
+                return False
+            if deleting and (tracked != _tracked_write(document, call)
+                             or (tracked and document.investigation is not investigation)):
+                return False
+            return material() == snapshot
+
+        return unchanged
+
     registry.register(
         RUN_NODE_SPEC, make_run_node_handler(document, dispatcher),
         scopes={GRAPH_READ}, approval="once",
+        always_reprompt=lambda call: run_node_effective_scope(document, call) == "net.fetch",
+        pre_approval_check=guard_action,
     )
     # ADR-021 stage 21.2: delete registers HERE rather than in
     # register_graph_tools for the same reason run_node does - it needs the
@@ -1175,7 +1226,7 @@ def register_run_node_tool(registry: ToolRegistry, document: SceneDocument, disp
         scopes={GRAPH_MUTATE}, approval="always",
         # A destructive delete is a new decision each time, even if a
         # provider repeats identical arguments in the same run.
-        always_reprompt=lambda _call: True,
+        always_reprompt=lambda _call: True, pre_approval_check=guard_action,
     )
 
 
@@ -1198,9 +1249,34 @@ def register_graph_tools(registry: ToolRegistry, document: SceneDocument, settin
         GRAPH_CONNECT_SPEC, make_connect_handler(document),
         scopes={GRAPH_MUTATE}, approval="once",
     )
+
+    async def guard_content_edit(call, _ctx):
+        # A generic write must not bypass the fresh approval for tracked
+        # findings, even if the target becomes tracked during the prompt.
+        from backend.tools_investigation import guard_targets
+
+        node_id = call.arguments.get("node_id")
+        if (not isinstance(node_id, str) or not isinstance(call.arguments.get("content"), str)
+                or set(call.arguments) != {"node_id", "content"}):
+            return "Provide the node_id and replacement content as text."
+        if node_id not in document.nodes:
+            return f"Unknown node: {node_id!r}."
+        if "\x00" in call.arguments["content"]:
+            return "Replacement content cannot contain null characters."
+        call.arguments["content"].encode("utf-8")
+        if _tracked_write(document, call):
+            return guard_targets(document, call, [node_id])
+        # Keep ordinary edits independent of unrelated investigation changes.
+        proposal = call.arguments.copy()
+        original = document.nodes[node_id]
+        content = _readable_node_content(original)
+        return lambda: (proposal == call.arguments and not _tracked_write(document, call)
+                        and document.nodes.get(node_id) is original and _readable_node_content(original) == content)
+
     registry.register(
         GRAPH_SET_NODE_CONTENT_SPEC, make_set_node_content_handler(document),
-        scopes={GRAPH_MUTATE}, approval="once",
+        scopes={GRAPH_MUTATE}, approval="once", pre_approval_check=guard_content_edit,
+        always_reprompt=lambda call: _tracked_write(document, call),
     )
     registry.register(
         GRAPH_READ_SUBGRAPH_SPEC, make_read_subgraph_handler(document),

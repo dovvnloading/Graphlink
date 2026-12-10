@@ -36,6 +36,7 @@ from __future__ import annotations
 import asyncio
 import json
 import time
+import uuid
 from dataclasses import dataclass, field
 
 import graphlink_task_config as config
@@ -443,8 +444,8 @@ def _approval_summary(call: ToolCall, document) -> str:
         # approver sees exactly what will run or go out over the network.
         return f"{call.name} {disclosure}"
     args = json.dumps(call.arguments, sort_keys=True, ensure_ascii=False)
-    if call.name.startswith(("fal.", "workflow.")):
-        # Show every field sent to Fal, including billing options and result bindings.
+    if call.name == "graph.set_node_content" or call.name.startswith(("fal.", "workflow.", "investigation.")):
+        # Show all effects, including source changes after a long excerpt.
         return f"{call.name} {args}"
     return f"{call.name} {_truncate(args, _APPROVAL_SUMMARY_CAP)}"
 
@@ -575,20 +576,31 @@ async def run_build(
                 spec_scopes
                 and spec_scopes <= _AUTOPILOT_AUTO_SCOPES
                 and registry.approval_for(call.name) != "always"
+                and not registry.requires_fresh_approval(call)
             ):
                 return True
+        # A single run can ask for many decisions, including multiple calls
+        # with the same provider ID. Bind each click to exactly one disclosure.
+        summary = _approval_summary(call, document)
         future: asyncio.Future = loop.create_future()
+        approval_id = uuid.uuid4().hex
+        handle.approval_token = approval_id
         handle.approval_future = future
         node.state.builder_awaiting_tool_approval = True
         node.state.builder_approval_tool_name = call.name
-        node.state.builder_approval_summary = _approval_summary(call, document)
-        await bus.publish("scene")
+        node.state.builder_approval_summary = summary
+        node.state.builder_approval_id = approval_id
         try:
+            await bus.publish("scene")
             approved = bool(await future)
         finally:
-            node.state.builder_awaiting_tool_approval = False
-            node.state.builder_approval_tool_name = ""
-            node.state.builder_approval_summary = ""
+            handle.approval_token = ""
+            handle.approval_future = None
+            if node.state.builder_approval_id == approval_id:
+                node.state.builder_awaiting_tool_approval = False
+                node.state.builder_approval_tool_name = ""
+                node.state.builder_approval_summary = ""
+                node.state.builder_approval_id = ""
         await bus.publish("scene")
         return approved
 
@@ -766,6 +778,8 @@ async def run_build(
                     ),
                     timeout=_agents.WATCHDOG_TIMEOUT_SECONDS,
                 )
+                if cancel_event.is_set():
+                    raise api_provider.RequestCancelledError("stopped")
                 assistant_text = turn["message"]["content"] or ""
                 tool_calls: list[ToolCall] = turn["tool_calls"]
                 node.state.builder_spent_tokens += _spend_from_turn(
@@ -823,6 +837,8 @@ async def run_build(
                     })
                     await bus.publish("scene")
 
+                    if cancel_event.is_set():
+                        raise api_provider.RequestCancelledError("stopped")
                     if controls.replan_steps is not None:
                         _apply_replan(document, node, controls, request_id)
                         # set_plan_steps REPLACED the list with fresh dicts -
@@ -853,6 +869,9 @@ async def run_build(
                     await bus.publish("scene")
                     break
     except api_provider.RequestCancelledError:
+        if _alive() and step is not None and step.get("status") == "running":
+            step["status"] = "failed"
+            step["detail"] = "Stopped before completion."
         await _land("stopped", "Stopped by user.")
     except asyncio.TimeoutError:
         # Same "don't leave a step wedged at running" contract the two

@@ -86,6 +86,9 @@ export function AppBar({ store }: { store: SceneStore }) {
   return (
     <div className="appbar" role="toolbar" aria-label="Application bar">
       <div className="appbar-group">
+        <Button variant="ghost" size="sm" iconStart="branch" data-overlay-trigger="investigation"
+          aria-pressed={overlays.isOpen("investigation")}
+          onClick={() => overlays.toggle("investigation", "dialog")}>Investigate</Button>
         <Button variant="ghost" size="sm" data-overlay-trigger="library"
           aria-pressed={overlays.isOpen("library")}
           onClick={() => overlays.toggle("library", "dialog")}>Library</Button>

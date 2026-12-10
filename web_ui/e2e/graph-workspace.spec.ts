@@ -17,7 +17,7 @@ test("starts a graph and navigates it using the canvas controls", async ({ page 
   await expect(page.locator("#composer-message-input")).toBeFocused();
   await page.getByRole("button", { name: "Add a note" }).click();
   await expect(page.locator(".react-flow__node-note")).toHaveCount(1);
-  await expect(page.getByRole("heading", { name: "Start a graph" })).toHaveCount(0);
+  await expect(page.getByRole("heading", { name: "What do you want to figure out?" })).toHaveCount(0);
   await expect(fit).toBeEnabled();
   await fit.click();
 

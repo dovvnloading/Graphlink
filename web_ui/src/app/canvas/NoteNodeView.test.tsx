@@ -64,6 +64,12 @@ function renderNoteNode(overrides: Partial<NoteFlowNode["data"]> = {}) {
 }
 
 describe("NoteNodeView", () => {
+  it("shows a saved investigation title in the note header", () => {
+    const custom = renderNoteNode({ title: "Provisional recommendation" });
+    expect(screen.getByText("Provisional recommendation")).toBeVisible();
+    expect(custom.container.querySelector(".note-node-badges")).toHaveTextContent("Provisional recommendation");
+  });
+
   it("renders the markdown content", () => {
     renderNoteNode();
     expect(screen.getByText("world")).toBeInTheDocument(); // bold text still renders as text
@@ -370,6 +376,17 @@ describe("NoteNodeView React.memo comparator (ADR-011 stage 11.1)", () => {
     };
     return { id: "n0", selected: false, data } as unknown as NodeProps<NoteFlowNode>;
   }
+
+  it("updates a custom title through the memo boundary without changing note content", () => {
+    const props = noteProps({ title: "Note" });
+    const { rerender } = render(<ReactFlowProvider><NoteNodeView {...props} /></ReactFlowProvider>);
+    expect(screen.getByText("Note")).toBeVisible();
+    rerender(<ReactFlowProvider><NoteNodeView {...props} data={{ ...props.data, title: "Monthly budget" }} /></ReactFlowProvider>);
+    expect(screen.getByText("Monthly budget")).toBeVisible();
+    expect(screen.queryByText("Note")).toBeNull();
+    expect(screen.getByText("Hello world")).toBeVisible();
+    expect(nodeMarkdownRenders.count).toBe(2);
+  });
 
   it("skips re-rendering when a fresh `data` object carries identical field values", () => {
     const props = noteProps({ compareSourceNodeIds: ["a", "b"] });

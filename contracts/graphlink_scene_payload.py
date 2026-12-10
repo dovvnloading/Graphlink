@@ -891,6 +891,7 @@ class SceneNodeRow:
     builderAwaitingToolApproval: bool = False
     builderApprovalToolName: str = ""
     builderApprovalSummary: str = ""
+    builderApprovalId: str = ""
     builderStatusDetail: str = ""
     # PLAN-2026-08-24 H1: the harness node's render surface. Populated only
     # for harness rows; conversation history deliberately never crosses the
@@ -956,6 +957,82 @@ class ScenePinRow:
 
 
 @dataclass
+class InvestigationInputSnapshotRow:
+    nodeId: str
+    title: str
+    fingerprint: str
+    contentSnapshot: str
+    contentTruncated: bool
+    sourceLabel: str
+    sourceUrl: str
+    sourceExcerpt: str
+    role: str | None = None
+
+
+@dataclass
+class InvestigationRelationshipSnapshotRow:
+    sourceId: str
+    targetId: str
+    relation: Literal["supports", "contradicts", "depends_on", "tests"]
+
+
+@dataclass
+class InvestigationReviewRow:
+    reviewedAt: str
+    note: str
+    fingerprint: str
+    contentSnapshot: str
+    contentTruncated: bool
+    inputSnapshots: list[InvestigationInputSnapshotRow]
+    question: str | None = None
+    successCriteria: str | None = None
+    role: str | None = None
+    sourceLabel: str | None = None
+    sourceUrl: str | None = None
+    sourceExcerpt: str | None = None
+    relationshipSnapshots: list[InvestigationRelationshipSnapshotRow] | None = None
+
+
+@dataclass
+class InvestigationItemRow:
+    nodeId: str
+    role: Literal["question", "hypothesis", "assumption", "evidence", "experiment", "claim", "conclusion"]
+    title: str
+    contentPreview: str
+    sourceLabel: str
+    sourceUrl: str
+    sourceExcerpt: str
+    reviewStatus: Literal["unreviewed", "current", "needs_review"]
+    changedNodeIds: list[str]
+    missingNodeIds: list[str]
+    reviewedAt: str
+    reviewNote: str
+    currentFingerprint: str
+    blockedReasons: list[str]
+    reviewHistory: list[InvestigationReviewRow]
+    itemKey: str | None = None
+
+
+@dataclass
+class InvestigationLinkRow:
+    id: str
+    sourceId: str
+    targetId: str
+    relation: Literal["supports", "contradicts", "depends_on", "tests"]
+
+
+@dataclass
+class InvestigationStateRow:
+    question: str
+    successCriteria: str
+    items: list[InvestigationItemRow]
+    links: list[InvestigationLinkRow]
+    affectedNodeIds: list[str]
+    runnableNodeIds: list[str]
+    sessionKey: str | None = None
+
+
+@dataclass
 class SceneStatePayload:
     """The complete published snapshot, including the envelope fields the
     event bus stamps onto every topic's payload."""
@@ -994,4 +1071,5 @@ class SceneStatePayload:
     canRedo: bool = False
     undoLabel: str = ""
     redoLabel: str = ""
+    investigation: InvestigationStateRow | None = None
     minCompatibleSchemaVersion: int | None = None

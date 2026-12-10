@@ -198,6 +198,7 @@ function chatRow(id: string, x: number, y = 0): SceneNodeRow {
   builderAwaitingToolApproval: false,
   builderApprovalToolName: "",
   builderApprovalSummary: "",
+  builderApprovalId: "",
   builderStatusDetail: "",
   harnessGoal: "",
   harnessReply: "",

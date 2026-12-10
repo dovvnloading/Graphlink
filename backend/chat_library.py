@@ -2007,8 +2007,8 @@ def _resolve_seed_message(document: SceneDocument) -> str:
     from its first message instead of the empty-canvas "New Chat" fallback.
 
     Without a user message, use the first chat message or conversation turn
-    as a best-effort title. Ignore non-chat node content, so a canvas with
-    only notes or other non-chat nodes retains the "New Chat" fallback.
+    as a best-effort title. An investigation without messages uses its
+    question. Ordinary notes still retain the "New Chat" fallback.
     """
     first_content: str | None = None
     for node in document.nodes.values():
@@ -2031,7 +2031,7 @@ def _resolve_seed_message(document: SceneDocument) -> str:
                         first_content = text
                     if message.get("role") == "user":
                         return text
-    return first_content or "New Chat"
+    return first_content or (document.investigation.question if document.investigation else "New Chat")
 
 
 def _existing_title_or_content_title(row: dict[str, Any], document: SceneDocument) -> str:
@@ -2396,7 +2396,7 @@ def make_load_chat(
                     if discard_incomplete is True else protect_current_canvas()
                 )
                 if not protected:
-                    return "discard-required" if canvas_document.unrestored_node_count else None
+                    return "discard-required" if canvas_document.has_incomplete_restore() else None
 
             # Reopening the graph already on screen must not restore the
             # snapshot read BEFORE the protection step. If that step saved
@@ -2405,7 +2405,7 @@ def make_load_chat(
             # same "already open" fast path.
             if (
                 canvas_document.current_chat_id == int(chat_id)
-                and not canvas_document.unrestored_node_count
+                and not canvas_document.has_incomplete_restore()
             ):
                 return
 
@@ -2488,7 +2488,13 @@ def make_load_chat(
         await bus.publish("scene")
         if notifications is not None:
             title = str(row.get("title") or "chat")
-            if canvas_document.unrestored_node_count:
+            if canvas_document.unrestored_investigation:
+                notifications.show(
+                    f'Loaded "{title}" without its investigation. It is unreadable or requires a newer version. '
+                    "Saving is disabled to protect the original graph.",
+                    "warning",
+                )
+            elif canvas_document.unrestored_node_count:
                 notifications.show(
                     f'Loaded "{title}" with missing or unreadable nodes. '
                     "Saving is disabled to protect the original graph. "
@@ -3360,7 +3366,7 @@ def make_protect_current_canvas(
         """
         if canvas_document is None:
             return True
-        if canvas_document.unrestored_node_count:
+        if canvas_document.has_incomplete_restore():
             if discard_incomplete is True:
                 # Never call build_chat_data/save_chat on an incomplete scene.
                 # The source row in SQLite remains exactly as it was; only
@@ -3368,7 +3374,7 @@ def make_protect_current_canvas(
                 return True
             if notifications is not None:
                 notifications.show(
-                    "This graph has missing or unreadable plugin nodes. "
+                    "Some nodes or investigation data could not be restored. "
                     "Its original saved graph is still safe. To navigate away, "
                     "open Chat Library and explicitly confirm discarding this "
                     "incomplete on-screen copy; edits to this copy will not be saved.",
@@ -3454,7 +3460,7 @@ def make_new_chat(
             if discard_incomplete is True else _protect_current_canvas()
         )
         if not protected:
-            return "discard-required" if canvas_document.unrestored_node_count else None
+            return "discard-required" if canvas_document.has_incomplete_restore() else None
         # Starting a new graph is also a graph-incarnation boundary, even
         # when its Agent IDs are subsequently restored from a saved graph.
         if agent_dispatcher is not None:

@@ -25,6 +25,8 @@ import {
   type SceneEdgeRow,
   type SceneNodeRow,
   type SceneState,
+  type InvestigationItemRow,
+  type InvestigationLinkRow,
 } from "../../lib/bridge-core/generated/scene-state";
 import type { GridControlState } from "../../lib/bridge-core/generated/grid-control-state";
 import type { DragSpeedState } from "../../lib/bridge-core/generated/drag-speed-state";
@@ -1396,12 +1398,12 @@ export class SceneStore {
     this.transport.fireIntent("builder", "cancel", [requestId]);
   }
 
-  approveBuilderTool(requestId: string): void {
-    this.transport.fireIntent("builder", "approveTool", [requestId]);
+  async approveBuilderTool(requestId: string, approvalId: string): Promise<boolean> {
+    return await this.transport.request("builder", "approveTool", [requestId, approvalId]) === true;
   }
 
-  denyBuilderTool(requestId: string): void {
-    this.transport.fireIntent("builder", "denyTool", [requestId]);
+  async denyBuilderTool(requestId: string, approvalId: string): Promise<boolean> {
+    return await this.transport.request("builder", "denyTool", [requestId, approvalId]) === true;
   }
 
   /** Resolves true only when the backend applied the edit (#1149). */
@@ -2039,6 +2041,56 @@ export class SceneStore {
   /** Change an edge's ancestry semantics without deleting its connection. */
   async setEdgeRole(edgeId: string, role: EdgeRole): Promise<void> {
     await this.transport.request("scene", "setEdgeRole", [edgeId, role]);
+  }
+
+  async startInvestigation(question: string, successCriteria: string, template: "blank" | "starter" | "example",
+    expectedQuestion = "", expectedSuccessCriteria = ""): Promise<void> {
+    await this.transport.request("scene", "startInvestigation", [question, successCriteria, template, expectedQuestion, expectedSuccessCriteria]);
+  }
+
+  async setInvestigationItem(nodeId: string, role: InvestigationItemRow["role"], sourceLabel = "", sourceUrl = "", sourceExcerpt = "", expectedFingerprint?: string): Promise<void> {
+    const args = [nodeId, role, sourceLabel, sourceUrl, sourceExcerpt];
+    if (expectedFingerprint !== undefined) args.push(expectedFingerprint);
+    await this.transport.request("scene", "setInvestigationItem", args);
+  }
+
+  async addInvestigationNote(role: InvestigationItemRow["role"], title: string, content: string): Promise<string> {
+    const value: unknown = await this.transport.request("scene", "addInvestigationNote", [role, title, content]);
+    if (typeof value !== "string" || !value) throw new Error("The new investigation item was not returned. Refresh the canvas before trying again.");
+    return value;
+  }
+
+  async updateInvestigationNote(nodeId: string, content: string, expectedContent: string): Promise<void> {
+    await this.transport.request("scene", "setNoteContent", [nodeId, content, expectedContent]);
+  }
+
+  async removeInvestigationItem(nodeId: string, expectedFingerprint: string, expectedReviewedAt: string): Promise<void> {
+    await this.transport.request("scene", "removeInvestigationItem", [nodeId, expectedFingerprint, expectedReviewedAt]);
+  }
+
+  async addInvestigationLink(sourceId: string, targetId: string, relation: InvestigationLinkRow["relation"]): Promise<void> {
+    await this.transport.request("scene", "addInvestigationLink", [sourceId, targetId, relation]);
+  }
+
+  async removeInvestigationLink(linkId: string): Promise<void> {
+    await this.transport.request("scene", "removeInvestigationLink", [linkId]);
+  }
+
+  async reviewInvestigationItem(nodeId: string, expectedFingerprint: string, note = ""): Promise<void> {
+    await this.transport.request("scene", "reviewInvestigationItem", [nodeId, expectedFingerprint, note]);
+  }
+
+  async exportInvestigation(): Promise<string> {
+    const value: unknown = await this.transport.request("scene", "exportInvestigation", []);
+    if (typeof value !== "string") throw new Error("The investigation report was not returned. Try exporting again.");
+    return value;
+  }
+
+  async startInvestigationBuilder(goal: string): Promise<string> {
+    // Redact the investigation snapshot before it becomes a persistent plan goal.
+    const value: unknown = await this.transport.request("builder", "start", [goal, "copilot", 12, 150_000, 900, null, true]);
+    if (typeof value !== "string" || !value) throw new Error("The investigation plan could not be started. Select a model and try again.");
+    return value;
   }
 
   workflowLibrary<T = unknown>(action: string, payload: Record<string, unknown> = {}): Promise<T> {

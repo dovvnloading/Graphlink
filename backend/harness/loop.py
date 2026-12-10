@@ -341,7 +341,8 @@ def _session_grant_eligible(call: ToolCall, registry: ToolRegistry) -> bool:
     A tool whose policy is 'always' (including plugins and MCP) must be
     approved per distinct effect, regardless of the approval UI.
     """
-    return registry.allows_session_grant(call.name) and not _is_dangerous_call(call)
+    return (registry.allows_session_grant(call.name) and not _is_dangerous_call(call)
+            and not registry.requires_fresh_approval(call))
 
 
 def _approval_summary(
@@ -428,9 +429,8 @@ def _approval_summary(
     if call.name == "web.search":
         return f"web.search domain {call.arguments['domain']}\nQuery: {call.arguments['query']}"
     args = json.dumps(call.arguments, sort_keys=True, ensure_ascii=False)
-    if call.name.startswith("fal.") or call.name == "science.run":
-        # Disclose every Fal billing/binding field and every Scientific Workbench
-        # input. Long numeric arrays must not be silently cut off in approval.
+    if call.name.startswith(("fal.", "investigation.")) or call.name in ("science.run", "graph.set_node_content"):
+        # Never hide a source change, billing option or numeric input beyond the preview cap.
         return f"{call.name} {args}"
     return f"{call.name} {_truncate(args, _APPROVAL_SUMMARY_CAP)}"
 

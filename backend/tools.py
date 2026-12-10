@@ -114,8 +114,10 @@ class ToolResult:
 # independent it still needs, e.g. reading which node/session this run is
 # for) and returns the ToolResult invoke() hands back untouched on success.
 ToolHandler = Callable[[ToolCall, "RunContext"], Awaitable[ToolResult]]
-# Return an error for the model, or None if the call may reach the approval gate.
-ToolPreApprovalCheck = Callable[[ToolCall, "RunContext"], Awaitable[str | None]]
+# Return an error, None, or an invocation-local guard to recheck after
+# waiting for consent. Never key pending state by provider-supplied call IDs.
+ToolApprovalGuard = Callable[[], bool]
+ToolPreApprovalCheck = Callable[[ToolCall, "RunContext"], Awaitable[str | ToolApprovalGuard | None]]
 
 
 @dataclass
@@ -274,6 +276,16 @@ class ToolRegistry:
         registration = self._registrations.get(name)
         return registration.approval if registration is not None else None
 
+    def requires_fresh_approval(self, call: ToolCall) -> bool:
+        """Reuse a tool's per-target policy in the Builder and workspace UI."""
+        registration = self._registrations.get(call.name)
+        if registration is None or registration.always_reprompt is None:
+            return False
+        try:
+            return bool(registration.always_reprompt(call))
+        except Exception:
+            return True
+
     def allows_session_grant(self, name: str) -> bool:
         """Only 'once' registrations may use tool-name-wide session consent.
 
@@ -376,9 +388,10 @@ class ToolRegistry:
         # Tool-specific validity checks run on the frozen call *before* any
         # approval surface. Invalid requests must return an error to the model,
         # not ask a human to approve something the handler cannot perform.
+        approval_guard = None
         if registration.pre_approval_check is not None:
             try:
-                failure = await registration.pre_approval_check(call, ctx)
+                check = await registration.pre_approval_check(call, ctx)
                 _raise_if_cancelled(ctx.cancel.event if ctx.cancel is not None else None)
             except RequestCancelledError:
                 raise
@@ -386,8 +399,10 @@ class ToolRegistry:
                 return ToolResult(
                     content=f"Tool {call.name!r} could not validate its request: {exc}", is_error=True,
                 )
-            if failure is not None:
-                return ToolResult(content=failure, is_error=True)
+            if callable(check):
+                approval_guard = check
+            elif check is not None:
+                return ToolResult(content=check, is_error=True)
 
         # Only selected workspace operations may bypass an ordinary approval.
         # The scope gate and all handler-level confinement stay in force.
@@ -460,6 +475,7 @@ class ToolRegistry:
                 disclosure_call = deepcopy(call) if (
                     original_python_call is not None or original_shell_call is not None
                     or original_file_call is not None or original_session_call is not None
+                    or approval_guard is not None
                 ) else call
                 approval_started = time.monotonic()
                 try:
@@ -480,6 +496,18 @@ class ToolRegistry:
                 _raise_if_cancelled(ctx.cancel.event if ctx.cancel is not None else None)
                 if not approved:
                     return ToolResult(content=f"Tool call {call.name!r} was denied approval.", is_error=True)
+                if approval_guard is not None:
+                    try:
+                        unchanged = disclosure_call.arguments == call.arguments and approval_guard()
+                    except RequestCancelledError:
+                        raise
+                    except Exception:
+                        unchanged = False
+                    if not unchanged:
+                        return ToolResult(
+                            content="The request or target changed while approval was pending. Check it and submit again.",
+                            is_error=True,
+                        )
                 original_approved_call = (
                     original_python_call if original_python_call is not None
                     else original_shell_call if original_shell_call is not None

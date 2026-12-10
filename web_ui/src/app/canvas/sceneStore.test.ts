@@ -170,6 +170,20 @@ describe("Agent-card follow-up admission", () => {
   });
 });
 
+describe("Builder approval identity forwarding", () => {
+  it("sends a decision for one prompt and checks the server acknowledgment", async () => {
+    const { transport, requests, requestResults } = makeFakeTransport();
+    const store = new SceneStore(transport);
+    requestResults.push(true, false);
+    await expect(store.approveBuilderTool("build", "first")).resolves.toBe(true);
+    await expect(store.denyBuilderTool("build", "second")).resolves.toBe(false);
+    expect(requests).toEqual([
+      { topic: "builder", intent: "approveTool", args: ["build", "first"] },
+      { topic: "builder", intent: "denyTool", args: ["build", "second"] },
+    ]);
+  });
+});
+
 describe("Python approval identity forwarding", () => {
   it("forwards the displayed identity while preserving unrelated approval shapes", () => {
     const { transport, intents } = makeFakeTransport();
@@ -436,6 +450,7 @@ function validScenePayload(overrides: Record<string, unknown> = {}) {
         builderAwaitingToolApproval: false,
         builderApprovalToolName: "",
         builderApprovalSummary: "",
+        builderApprovalId: "",
         builderStatusDetail: "",
         harnessGoal: "",
         harnessReply: "",

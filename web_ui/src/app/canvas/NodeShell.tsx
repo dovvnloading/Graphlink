@@ -11,6 +11,8 @@ import { RunBoundNodesContext } from "./RunBoundNodesContext";
 import { WorkflowNodeStatus } from "./WorkflowCanvasContext";
 import { Button } from "../ui/Button";
 import { useCanvasSearchMatchIds, useCanvasSearchQuery } from "./CanvasSearchContext";
+import { InvestigationNodeBadge } from "../investigation/InvestigationCanvasContext";
+import { LOD_ZOOM_THRESHOLD } from "./canvasConstants";
 
 // Size-reporting alone misses a port when a lazy node view replaces an
 // equal-sized placeholder. Register the new handle after it enters the DOM.
@@ -124,6 +126,7 @@ export function NodeShell({
 }: NodeShellProps) {
   // Primitive selectors keep unrelated node updates outside this shell.
   const nodeId = useNodeId();
+  const lowDetail = useStore((state) => state.transform[2] < LOD_ZOOM_THRESHOLD);
   const liveStaleness = useStore((state) => (
     nodeId ? state.nodeLookup.get(nodeId)?.data.staleness : undefined
   ));
@@ -181,6 +184,7 @@ export function NodeShell({
             </Tooltip>
           )}
         </div>
+        {!lowDetail && <InvestigationNodeBadge nodeId={nodeId} />}
         <div className="node-lod-overview" aria-hidden="true">
           <Icon name={icon} size="sm" className="node-lod-icon" />
           <span className="node-lod-title" data-title={overviewTitle} />

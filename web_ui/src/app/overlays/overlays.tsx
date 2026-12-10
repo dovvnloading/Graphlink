@@ -471,10 +471,12 @@ export function useFocusEscapeBackstop(
 
 /** A scrolling dialog with an optional sticky footer and nested-layer support. */
 export function Dialog({
-  name, title, description, size = "md", footer, status, className, children,
+  name, title, description, size = "md", footer, status, className, children, onRequestClose,
 }: {
   name: string; title: string; description?: string; size?: "sm" | "md" | "lg" | "xl";
   footer?: ReactNode; status?: ReactNode; className?: string; children: ReactNode;
+  /** Override user dismissal only. Programmatic navigation still owns its layer. */
+  onRequestClose?: (panel: HTMLElement) => void;
 }) {
   const overlays = useOverlays();
   const panelRef = useRef<HTMLDivElement | null>(null);
@@ -508,6 +510,11 @@ export function Dialog({
     const panel = panelRef.current;
     if (!panel) return;
     const onKeyDown = (event: KeyboardEvent) => {
+      if (onRequestClose && event.key === "Escape" && !event.defaultPrevented) {
+        event.preventDefault();
+        onRequestClose(panel);
+        return;
+      }
       if (event.key !== "Tab") return;
       const focusables = [...panel.querySelectorAll<HTMLElement>(FOCUSABLE)]
         .filter(element => element.tabIndex >= 0 && !element.closest("[hidden], [inert], [aria-hidden=true]"));
@@ -527,17 +534,21 @@ export function Dialog({
     };
     panel.addEventListener("keydown", onKeyDown);
     return () => panel.removeEventListener("keydown", onKeyDown);
-  }, [isOpen, topmost]);
+  }, [isOpen, topmost, onRequestClose]);
 
   useFocusEscapeBackstop(panelRef, isOpen && topmost, FOCUSABLE);
 
   if (!isOpen && !closing) return null;
+  function requestClose() {
+    if (onRequestClose && panelRef.current) onRequestClose(panelRef.current);
+    else overlays.closeLayer(name);
+  }
   const shell = (
     <div className="overlay-scrim" data-state={closing ? "closing" : "open"}
       data-nested={overlays.isNested(name) ? "" : undefined}
       aria-hidden={closing ? true : undefined}
       onPointerDown={(event) => {
-        if (isOpen && topmost && event.target === event.currentTarget) overlays.closeLayer(name);
+        if (isOpen && topmost && event.target === event.currentTarget) requestClose();
       }}
     >
       <div ref={panelRef} role="dialog" aria-modal="true"
@@ -552,7 +563,7 @@ export function Dialog({
             {description && <p id={descriptionId} className="overlay-dialog-description">{description}</p>}
           </div>
           {isOpen && <button type="button" className="overlay-dialog-close"
-            aria-label={`Close ${title}`} onClick={() => overlays.closeLayer(name)}>
+            aria-label={`Close ${title}`} onClick={requestClose}>
             <Icon name="close" />
           </button>}
         </header>

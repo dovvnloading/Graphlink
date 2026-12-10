@@ -1100,12 +1100,19 @@ class PluginWorkerClient:
             # approval; guard cleanup below still runs on this path.
             if self._stop_requested.is_set():
                 raise PluginWorkerError(f'Plugin worker "{self.plugin_id}" startup was revoked.')
+            worker_env = safe_subprocess_env()
+            if sys.platform.startswith("linux"):
+                # Linux counts threads across the user's processes against
+                # RLIMIT_NPROC. Importing the SDK loads NumPy before the
+                # first RPC, so OpenBLAS can exhaust the worker's allowance
+                # even during discovery. Never inherit a host override.
+                worker_env["OPENBLAS_NUM_THREADS"] = "1"
             self._process = spawn_guarded_subprocess(self._guard,
                 [sys.executable, "-m", "backend.plugin_worker", self.plugin_id, str(self.source_dir)],
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
-                env=safe_subprocess_env(),
+                env=worker_env,
                 cwd=str(_REPO_ROOT),
                 text=True,
                 bufsize=1,

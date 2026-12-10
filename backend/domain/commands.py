@@ -82,6 +82,7 @@ from typing import TYPE_CHECKING, Callable, Iterable, TypeVar
 from backend.domain.node_states import ArtifactState, ChartState, HarnessState, ModelState, NoteState, PlanState
 
 if TYPE_CHECKING:
+    from backend.domain.investigation import InvestigationState
     from backend.domain.model import SceneEdge, SceneNode
     from graphlink_navigation_pins import NavigationPinRecord
 
@@ -187,6 +188,11 @@ class Command:
     # hand) and is never restored.
     pointers_before: ChatPointers | None = None
     pointers_after: ChatPointers | None = None
+    # Frozen investigation state is shared, never deep-copied. Captured on
+    # every command so a starter, review, or relationship edit undoes with
+    # the same node identities as the canvas operation that created it.
+    investigation_before: InvestigationState | None = None
+    investigation_after: InvestigationState | None = None
     # ADR-010 stage 10.5: the agent run this command belongs to, or None for
     # a direct user action. Set for every mutation an agent run produces, so
     # "undo this build" can revert a whole run's worth of commands as a unit
@@ -220,6 +226,7 @@ class Command:
             # Compared by value, not presence: both are always captured, so
             # only an actual pointer move (Mark Final, a Send) counts.
             and self.pointers_before == self.pointers_after
+            and self.investigation_before == self.investigation_after
         )
 
     def invert(self, document: SceneDocumentParts) -> None:
@@ -234,6 +241,8 @@ class Command:
         _restore(document.edges, self.edge_before)
         _reorder(document.edges, self.edge_order_before)
         _restore(document.image_assets, self.asset_before)
+        if self.investigation_before != self.investigation_after:
+            document.investigation = self.investigation_before
         if self.pin_before is not None:
             # reset() replaces the WHOLE store, unlike _restore's per-key
             # dict surgery - correct here because the pin store is always
@@ -262,6 +271,8 @@ class Command:
         _restore(document.edges, self.edge_after)
         _reorder(document.edges, self.edge_order_after)
         _restore(document.image_assets, self.asset_after)
+        if self.investigation_before != self.investigation_after:
+            document.investigation = self.investigation_after
         if self.pin_after is not None:
             document.pins.reset(list(self.pin_after))
         if self.pointers_after is not None:
@@ -323,6 +334,7 @@ def _restore(live: dict, snapshot: dict) -> None:
                 restored.state.builder_awaiting_tool_approval = False
                 restored.state.builder_approval_tool_name = ""
                 restored.state.builder_approval_summary = ""
+                restored.state.builder_approval_id = ""
             # Technical-debt audit finding: HarnessState's own docstring
             # documents the IDENTICAL "non-terminal status describes a
             # RunHandle that cannot survive a restart" contract as
@@ -517,6 +529,8 @@ def _merge_commands(command_type, provenance, commands, run_id=None):
         command_type=command_type,
         provenance=provenance,
         run_id=run_id or next((c.run_id for c in real if c.run_id), None),
+        investigation_before=real[0].investigation_before,
+        investigation_after=real[-1].investigation_after,
     )
     for command in real:
         for field_name in ("node_before", "edge_before", "asset_before"):
@@ -688,6 +702,7 @@ class CommandOps(SceneDocumentParts):
         # rejecting a `pin_ids` parameter.
         pin_snapshot_before = self.pins.records
         pointers_before = ChatPointers.capture(self)
+        investigation_before = self.investigation
 
         result = mutator()
 
@@ -779,6 +794,8 @@ class CommandOps(SceneDocumentParts):
             pin_after=pin_after_out,
             pointers_before=pointers_before,
             pointers_after=pointers_after,
+            investigation_before=investigation_before,
+            investigation_after=self.investigation,
             run_id=run_id,
         )
         # A no-op command (an idempotent connect() that created nothing, a

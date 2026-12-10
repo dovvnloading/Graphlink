@@ -52,6 +52,7 @@ import { NoteTextInput, type NoteTextInputProps } from "./NoteTextInput";
 export interface NoteNodeData extends Record<string, unknown>, NoteTextInputProps {
   tableStore?: SceneStore;
   tableOutput?: TableOutputBinding;
+  title?: string;
   content: string;
   color: string | null;
   headerColor: string | null;
@@ -180,6 +181,10 @@ function NoteNodeViewImpl({ data, selected }: NodeProps<NoteFlowNode>) {
   }
 
   const plain = !data.tableStore && !data.isSystemPrompt && !data.isSummaryNote && !data.isBranchComparison;
+  const defaultTitle = data.tableOutput ? "Grouped table" : data.tableStore ? "Data table" : "Note";
+  const savedTitle = data.title?.trim();
+  const title = savedTitle && !["Note", "Table", "Data table", "Grouped table"].includes(savedTitle)
+    ? savedTitle : defaultTitle;
   return (
     <NodeShell
       tablePort={data.tableOutput?.node.tableInputSourceId ? "both" : data.tableStore ? "source" : undefined}
@@ -203,7 +208,7 @@ function NoteNodeViewImpl({ data, selected }: NodeProps<NoteFlowNode>) {
       header={
         <NodeHeading className="note-node-header" style={swatchStyle(data.headerColor)}>
           <span className="note-node-badges">
-            <span>{data.tableOutput ? "Grouped table" : data.tableStore ? "Data table" : "Note"}</span>
+            <span>{title}</span>
             {data.isSystemPrompt && (
               <Tooltip label="System Prompt"><span className="note-node-badge" aria-label="System Prompt"><Icon name="settings" size="xs" /></span></Tooltip>
             )}
@@ -297,6 +302,7 @@ function noteNodeDataAreEqual(prev: NoteNodeData, next: NoteNodeData): boolean {
   return (
     prev.tableStore === next.tableStore &&
     prev.tableOutput === next.tableOutput &&
+    prev.title === next.title &&
     prev.content === next.content &&
     prev.color === next.color &&
     prev.headerColor === next.headerColor &&
