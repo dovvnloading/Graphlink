@@ -122,6 +122,9 @@ def test_example_and_review_snapshots_survive_save_load_id_remapping():
     restored = SceneDocument()
     restore_chat_into_document(restored, {"data": saved}, notes, pins)
     after = item(restored, "Provisional recommendation")
+    assert [row["title"] for row in investigation_payload(restored)["items"]] == [
+        row["title"] for row in investigation_payload(document)["items"]
+    ]
     assert after["nodeId"] != before["nodeId"]
     assert after["reviewStatus"] == "current"
     assert after["currentFingerprint"] == before["currentFingerprint"]

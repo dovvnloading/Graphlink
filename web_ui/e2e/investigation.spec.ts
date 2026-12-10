@@ -190,6 +190,8 @@ test("keeps a reviewed answer, flags changed evidence, reruns calculations and r
   await expect(detail.locator('[data-review-status="current"]')).toBeVisible();
   await expect(detail).toContainText("Migrate now costs $230/month");
   await expect(detail.getByRole("button", { name: "Review history (2)", exact: true })).toBeVisible();
+  await expect(dialog.getByRole("button", { name: "Assumption: Illustrative monthly costs", exact: true })).toBeVisible();
+  await expect(dialog.getByRole("button", { name: "Experiment: Monthly totals by option", exact: true })).toBeVisible();
   await expect(detail.getByRole("region", { name: "Evidence relationships", exact: true }))
     .toContainText("Calculated cost comparison supports Provisional recommendation");
   await budget.click();
@@ -266,4 +268,45 @@ test("audits a reversal of evidence without any text change, including after reo
   expect(report).toMatch(/Relationships at review[\s\S]+n\d+ supports n\d+/);
   expect(report).toMatch(/Explicit relationships[\s\S]+n\d+ contradicts n\d+/);
   await page.keyboard.press("Escape");
+});
+
+test("an edit in another tab requires a fresh inspection and keeps the draft local", async ({ page, context }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await gotoApp(page);
+  const dialog = await openInvestigation(page);
+  await dialog.getByRole("button", { name: "Try a worked example" }).click();
+  await dialog.getByRole("button", { name: "Conclusion: Provisional recommendation" }).click();
+  const note = dialog.getByRole("textbox", { name: "Review note" });
+  await note.fill("Check for revised budget.");
+
+  // gotoApp resets the shared canvas. Join the existing graph in this tab.
+  const second = await context.newPage();
+  await second.goto("/");
+  await expect(second.locator('.app-shell[data-connection-status="open"]')).toBeAttached();
+  const welcome = second.getByRole("dialog", { name: "Welcome to Graphlink" });
+  if (await welcome.isVisible()) await second.keyboard.press("Escape");
+  const editor = await openInvestigation(second);
+  await editor.getByRole("button", { name: "Conclusion: Provisional recommendation" }).click();
+  await expect(editor.getByRole("textbox", { name: "Review note" })).toHaveValue("");
+  await editor.getByRole("button", { name: "Assumption: Monthly budget" }).click();
+  await editor.getByRole("button", { name: "Edit text", exact: true }).click();
+  await editor.getByRole("textbox", { name: "Item content" }).fill("Our new monthly limit is $110.");
+  await editor.getByRole("button", { name: "Save text", exact: true }).click();
+
+  await expect(dialog).toContainText("Inputs changed while you were writing");
+  const review = dialog.getByRole("button", { name: "Record review", exact: true });
+  await expect(review).toBeDisabled();
+  await expect(note).toHaveValue("Check for revised budget.");
+  await page.setViewportSize({ width: 375, height: 760 });
+  await dialog.getByRole("button", { name: /Inspect inputs/ }).click();
+  await expect(dialog.getByRole("region", { name: /Inspect inputs/ })).toContainText("Our new monthly limit is $110.");
+  const overflow = await dialog.locator(".overlay-dialog-body").evaluate(el => el.scrollWidth - el.clientWidth);
+  expect(overflow).toBeLessThanOrEqual(1);
+  await dialog.getByRole("button", { name: "I checked the updated inputs" }).click();
+  await note.fill("At $110 neither option fits.");
+  await review.click();
+  await expect(note).toHaveValue("");
+  await editor.getByRole("button", { name: "Conclusion: Provisional recommendation" }).click();
+  await expect(editor).toContainText("At $110 neither option fits.");
+  await second.close();
 });

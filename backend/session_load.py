@@ -2529,19 +2529,20 @@ def _restore_chat_into_document(
         unique_ids = {old: new for old, new in by_payload_id.items() if counts[old] == 1}
         document.investigation = restore_investigation(chat_data["investigation"], unique_ids, protect_history=True)
         document.unrestored_investigation = document.investigation is None
-        if document.investigation is not None:
-            # The bounded investigation title fills gaps (notably SQL notes).
-            # Preserve full titles already persisted by document/plugin nodes.
-            titled = {new for index, new in all_nodes_map.items() if node_payloads[index].get("title")}
-            for item in document.investigation.items:
-                if item.title and item.node_id in document.nodes and item.node_id not in titled:
-                    document.nodes[item.node_id].title = item.title
 
     from graphlink_plugins.mcp_connect.core import remap_sources as remap_mcp_sources
     remap_mcp_sources(document, by_payload_id)
     from backend.workflow.canvas import remap_sources as remap_workflow_sources
     remap_workflow_sources(document, by_payload_id)
     restore_table_data(document.nodes, by_payload_id, chat_data.get("table_sources"), chat_data.get("table_outputs"))
+    if document.investigation is not None:
+        # SQL notes have no title column. Apply their saved labels after
+        # table restoration assigns its generic Table / Grouped table names.
+        # Preserve full titles already persisted by document/plugin nodes.
+        titled = {new for index, new in all_nodes_map.items() if node_payloads[index].get("title")}
+        for item in document.investigation.items:
+            if item.title and item.node_id in document.nodes and item.node_id not in titled:
+                document.nodes[item.node_id].title = item.title
     _remap_model_sources(document, by_payload_id)
     _restore_note_text_inputs(document, chat_data.get("note_text_inputs"), by_payload_id)
     _restore_note_model_inputs(document, chat_data.get("note_model_inputs"), by_payload_id)
