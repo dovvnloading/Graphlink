@@ -45,6 +45,7 @@ from __future__ import annotations
 
 import asyncio
 import shutil
+import sys
 import textwrap
 import time
 from pathlib import Path
@@ -392,6 +393,7 @@ def test_out_of_process_plugin_worker_cannot_see_a_planted_host_secret_env_var(t
     crossed the RPC boundary as plain node content - contains neither the
     secret's value nor its name."""
     monkeypatch.setenv("GRAPHLINK_OPENAI_API_KEY", "fake-test-secret-value")
+    monkeypatch.setenv("OPENBLAS_NUM_THREADS", "4096")
 
     plugins_root = tmp_path / "plugins"
     plugins_root.mkdir()
@@ -411,6 +413,9 @@ def test_out_of_process_plugin_worker_cannot_see_a_planted_host_secret_env_var(t
         node = canvas_document.nodes[node_id]
         assert "fake-test-secret-value" not in node.content
         assert "GRAPHLINK_OPENAI_API_KEY" not in node.content
+        assert "OPENBLAS_NUM_THREADS=4096" not in node.content
+        if sys.platform.startswith("linux"):
+            assert "OPENBLAS_NUM_THREADS=1" in node.content.split(" | ")
         # Sanity check the probe actually ran and reported SOMETHING (proves
         # this isn't a vacuous pass from an empty/failed report) - PATH is
         # allowlisted by graphlink_process_env.safe_subprocess_env() and
