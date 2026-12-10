@@ -58,6 +58,12 @@
 .investigation-review .gl-disclosure-content[hidden] { display: none; }
 .investigation-comparison { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: var(--gl-space-2); }
 .investigation-comparison h4 { margin-bottom: var(--gl-space-2); }
+.investigation-comparison mark {
+  color: var(--gl-surface-text-primary);
+  background: var(--gl-state-selected);
+  font-weight: var(--gl-weight-semibold);
+  text-decoration: underline var(--gl-accent);
+}
 .investigation-history > li { display: flex; flex-direction: column; gap: var(--gl-space-2); padding: var(--gl-space-3) 0; border-bottom: 1px solid var(--gl-surface-border); }
 .investigation-choice-help { padding: var(--gl-space-3); border: 1px solid var(--gl-surface-border); border-radius: var(--gl-radius-md); color: var(--gl-surface-text-secondary); }
 @media (max-width: 760px) {
@@ -65,4 +71,7 @@
   .investigation-list { max-height: 200px; }
   .investigation-detail { padding-inline-start: 0; border-inline-start: 0; padding-top: var(--gl-space-4); border-top: 1px solid var(--gl-surface-border); }
   .investigation-heading .investigation-actions { flex-basis: 100%; }
+}
+@media (max-width: 520px) {
+  .investigation-comparison { grid-template-columns: minmax(0, 1fr); }
 }

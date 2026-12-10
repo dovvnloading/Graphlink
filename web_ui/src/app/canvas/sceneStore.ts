@@ -2043,8 +2043,9 @@ export class SceneStore {
     await this.transport.request("scene", "setEdgeRole", [edgeId, role]);
   }
 
-  async startInvestigation(question: string, successCriteria: string, template: "blank" | "starter" | "example" = "blank"): Promise<void> {
-    await this.transport.request("scene", "startInvestigation", [question, successCriteria, template]);
+  async startInvestigation(question: string, successCriteria: string, template: "blank" | "starter" | "example",
+    expectedQuestion = "", expectedSuccessCriteria = ""): Promise<void> {
+    await this.transport.request("scene", "startInvestigation", [question, successCriteria, template, expectedQuestion, expectedSuccessCriteria]);
   }
 
   async setInvestigationItem(nodeId: string, role: InvestigationItemRow["role"], sourceLabel = "", sourceUrl = "", sourceExcerpt = "", expectedFingerprint?: string): Promise<void> {
@@ -2063,8 +2064,8 @@ export class SceneStore {
     await this.transport.request("scene", "setNoteContent", [nodeId, content, expectedContent]);
   }
 
-  async removeInvestigationItem(nodeId: string): Promise<void> {
-    await this.transport.request("scene", "removeInvestigationItem", [nodeId]);
+  async removeInvestigationItem(nodeId: string, expectedFingerprint: string, expectedReviewedAt: string): Promise<void> {
+    await this.transport.request("scene", "removeInvestigationItem", [nodeId, expectedFingerprint, expectedReviewedAt]);
   }
 
   async addInvestigationLink(sourceId: string, targetId: string, relation: InvestigationLinkRow["relation"]): Promise<void> {
@@ -2086,7 +2087,8 @@ export class SceneStore {
   }
 
   async startInvestigationBuilder(goal: string): Promise<string> {
-    const value: unknown = await this.transport.request("builder", "start", [goal, "copilot", 12, 150_000, 900, null]);
+    // Redact the investigation snapshot before it becomes a persistent plan goal.
+    const value: unknown = await this.transport.request("builder", "start", [goal, "copilot", 12, 150_000, 900, null, true]);
     if (typeof value !== "string" || !value) throw new Error("The investigation plan could not be started. Select a model and try again.");
     return value;
   }

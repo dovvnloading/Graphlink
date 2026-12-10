@@ -433,11 +433,14 @@ def _serialize_image_node(
             "mime_type": getattr(node.state, "unresolved_asset_mime_type", "") or "image/png",
             "prompt": node.content,
         }
-    return {
+    payload = {
         "node_type": "image",
         "image_bytes": _content_codec.encode_image_bytes(image_bytes),
         "prompt": node.content,
     }
+    if mime_type != "image/png":
+        payload["mime_type"] = mime_type
+    return payload
 
 
 def _serialize_thinking_node(node: SceneNode) -> dict[str, Any]:

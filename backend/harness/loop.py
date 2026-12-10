@@ -428,9 +428,8 @@ def _approval_summary(
     if call.name == "web.search":
         return f"web.search domain {call.arguments['domain']}\nQuery: {call.arguments['query']}"
     args = json.dumps(call.arguments, sort_keys=True, ensure_ascii=False)
-    if call.name.startswith("fal.") or call.name == "science.run":
-        # Disclose every Fal billing/binding field and every Scientific Workbench
-        # input. Long numeric arrays must not be silently cut off in approval.
+    if call.name.startswith(("fal.", "investigation.")) or call.name == "science.run":
+        # Never hide a source change, billing option or numeric input beyond the preview cap.
         return f"{call.name} {args}"
     return f"{call.name} {_truncate(args, _APPROVAL_SUMMARY_CAP)}"
 

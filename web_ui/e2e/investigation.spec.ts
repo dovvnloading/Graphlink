@@ -1,6 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { expect, test, type Page } from "@playwright/test";
-import { gotoApp } from "./helpers";
+import { confirmLibraryNavigation, gotoApp } from "./helpers";
 import { reopenSavedGraph } from "./table-workflow-helpers";
 
 async function openInvestigation(page: Page) {
@@ -19,6 +19,41 @@ async function chooseTheme(page: Page, theme: "Dark" | "Light" | "Match system")
   await page.keyboard.press("Escape");
   await expect(settings).toBeHidden();
 }
+
+test("saves and resumes a question before the first canvas node exists", async ({ page }, testInfo) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await gotoApp(page);
+  const question = "What explains the overnight delay?";
+  const dialog = await openInvestigation(page);
+  await dialog.getByRole("textbox", { name: "Investigation question" }).fill(question);
+  await dialog.getByRole("textbox", { name: "What would a useful answer establish?" }).fill("Compare queue times");
+  await dialog.getByRole("button", { name: "Starting structure" }).click();
+  await page.getByRole("option", { name: /Start empty/ }).click();
+  await dialog.getByRole("button", { name: "Create investigation" }).click();
+  await expect(dialog.getByRole("heading", { name: question })).toBeVisible();
+  await page.keyboard.press("Escape");
+  const resume = page.getByRole("button", { name: "Continue investigation", exact: true });
+  await expect(resume).toBeVisible();
+  await expect(page.locator(".react-flow__node")).toHaveCount(0);
+  const openLibrary = page.locator('[data-overlay-trigger="library"]');
+  const library = page.getByRole("dialog", { name: "Chat library" });
+  await openLibrary.click();
+  await library.getByRole("button", { name: "New chat", exact: true }).first().click();
+  await expect(page.getByRole("button", { name: "Continue", exact: true })).toBeVisible();
+  await confirmLibraryNavigation(page, library);
+  await expect(page.getByRole("button", { name: "Start an investigation" })).toBeVisible();
+  await openLibrary.click();
+  await library.locator(".library-row").filter({ hasText: "What explains the overnight delay" })
+    .getByRole("button", { name: /^Open chat/ }).first().click();
+  await expect(library).toBeHidden();
+  await expect(page.getByRole("region", { name: "Empty canvas" })).toContainText(question);
+  await expect(resume).toBeVisible();
+  await page.screenshot({ path: testInfo.outputPath("resume-question.png") });
+  await resume.click();
+  await expect(dialog.getByRole("heading", { name: question })).toBeVisible();
+  await expect(dialog).toContainText("Compare queue times");
+});
 
 test("keeps a reviewed answer, flags changed evidence, reruns calculations and restores review history", async ({ page }, testInfo) => {
   await page.setViewportSize({ width: 1440, height: 1000 });
@@ -69,6 +104,7 @@ test("keeps a reviewed answer, flags changed evidence, reruns calculations and r
   await changes.getByRole("button", { name: "Illustrative monthly costs", exact: true }).click();
   await expect(changes).toContainText("Migrate,Hosting,90");
   await expect(changes).toContainText("Migrate,Hosting,190");
+  await expect(changes.locator("mark:visible")).toHaveText(["Migrate,Hosting,90", "Migrate,Hosting,190"]);
   const darkImage = testInfo.outputPath("investigation-changed-inputs-dark.png");
   await page.screenshot({ path: darkImage });
   await testInfo.attach("Changed evidence in dark theme", { path: darkImage, contentType: "image/png" });
@@ -105,7 +141,8 @@ test("keeps a reviewed answer, flags changed evidence, reruns calculations and r
   const preview = runner.getByRole("region", { name: "Run preview", exact: true });
   await expect(preview.getByRole("listitem")).toHaveCount(2);
   await expect(migrateRow.getByRole("cell", { name: "130", exact: true })).toBeAttached();
-  await runner.getByRole("button", { name: "Run graph", exact: true }).click();
+  await expect(runner).toContainText("No downstream steps.");
+  await runner.getByRole("button", { name: "Run to here", exact: true }).click();
   await expect(runner.getByRole("region", { name: "Latest run", exact: true }).getByRole("status"))
     .toHaveText("Completed");
   await expect(migrateRow.getByRole("cell", { name: "230", exact: true })).toBeAttached();

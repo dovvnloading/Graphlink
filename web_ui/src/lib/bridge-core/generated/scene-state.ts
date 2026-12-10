@@ -469,6 +469,12 @@ export interface InvestigationReviewRow {
   contentSnapshot: string;
   contentTruncated: boolean;
   inputSnapshots: InvestigationInputSnapshotRow[];
+  question?: string | null;
+  successCriteria?: string | null;
+  role?: string | null;
+  sourceLabel?: string | null;
+  sourceUrl?: string | null;
+  sourceExcerpt?: string | null;
 }
 
 export interface InvestigationInputSnapshotRow {
@@ -959,6 +965,12 @@ const INVESTIGATION_REVIEW_ROW_FIELDS: WireFields = [
   ["contentSnapshot", "s", 0],
   ["contentTruncated", "b", 0],
   ["inputSnapshots", { a: { o: INVESTIGATION_INPUT_SNAPSHOT_ROW_FIELDS } }, 0],
+  ["question", "s", 1],
+  ["successCriteria", "s", 1],
+  ["role", "s", 1],
+  ["sourceLabel", "s", 1],
+  ["sourceUrl", "s", 1],
+  ["sourceExcerpt", "s", 1],
 ];
 
 const INVESTIGATION_ITEM_ROW_FIELDS: WireFields = [

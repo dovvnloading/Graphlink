@@ -58,10 +58,17 @@ def register_builder_intents(
 ) -> None:
     publish_scene = make_publish_scene(bus)
 
-    async def start(goal, mode=None, max_steps=None, max_tokens=None, max_wall_seconds=None, recipe=None):
+    async def start(goal, mode=None, max_steps=None, max_tokens=None, max_wall_seconds=None, recipe=None,
+                    investigation_goal=False):
         from backend.builder import recipe_by_name
 
         goal_text = str(goal or "").strip()
+        if investigation_goal is True:
+            # This goal includes a generated snapshot. Redact before the
+            # first publish, planner request and any save/resume of the plan.
+            from backend.secret_scrub import scrub_text
+
+            goal_text = scrub_text(goal_text)
         seeded = None
         if recipe:
             seeded = recipe_by_name(agent_dispatcher._settings_manager, str(recipe))

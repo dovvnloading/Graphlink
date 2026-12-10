@@ -7,9 +7,10 @@ import re
 from dataclasses import asdict, replace
 from typing import Any
 
+from backend.domain.graph_run_inspector import _timestamp
 from backend.domain.investigation import (
-    MAX_ITEMS, MAX_LINKS, MAX_REVIEWS, MAX_SNAPSHOT_CHARS, RELATIONS, ROLES,
-    InputSnapshot, InvestigationItem, InvestigationLink, InvestigationReview, InvestigationState,
+    MAX_ITEMS, MAX_LINKS, MAX_REVIEWS, MAX_REVIEW_CHARS, MAX_SNAPSHOT_CHARS, RELATIONS, ROLES,
+    InputSnapshot, InvestigationItem, InvestigationLink, InvestigationReview, InvestigationState, valid_source_url,
 )
 
 MAX_CAPTURED_CHARS = 2_000_000
@@ -28,17 +29,27 @@ def save_investigation(state: InvestigationState | None, nodes: dict | None = No
     return {"schema_version": 1, **asdict(state)}
 
 
+def _review_chars(review: InvestigationReview) -> int:
+    # Count immutable identities too. Hundreds of thousands of tiny inputs
+    # could otherwise fit under the text cap. Reminted IDs do not affect cost.
+    return (len(review.content) + len(review.note) + len(review.reviewed_at)
+            + len(review.fingerprint) + len(review.own_fingerprint)
+            + len(review.question) + len(review.success_criteria) + len(review.role)
+            + len(review.source_label) + len(review.source_url) + len(review.source_excerpt)
+            + sum(len(row.content) + len(row.source_excerpt) + len(row.title)
+                  + len(row.source_label) + len(row.source_url) + len(row.key) + len(row.fingerprint)
+                  for row in review.inputs))
+
+
 def captured_chars(state: InvestigationState) -> int:
-    return sum(len(review.content) + len(review.note)
-               + sum(len(row.content) + len(row.source_excerpt) + len(row.title)
-                     + len(row.source_label) + len(row.source_url) for row in review.inputs)
-               for item in state.items for review in item.reviews)
+    return sum(_review_chars(review) for item in state.items for review in item.reviews)
 
 
-def _string(raw: dict, key: str, limit: int, default: str = "") -> str:
-    value = raw.get(key, default)
+def _string(raw: dict, key: str, limit: int) -> str:
+    value = raw.get(key, "")
     if not isinstance(value, str) or len(value) > limit or "\x00" in value:
         raise ValueError("Invalid investigation text")
+    value.encode("utf-8")  # Reject unpaired surrogates before publishing or exporting the scene.
     return value
 
 
@@ -57,16 +68,59 @@ def _records(raw: dict, key: str, limit: int) -> list | tuple:
 
 
 def _source(raw: dict) -> tuple[str, str, str]:
-    from urllib.parse import urlsplit
-
     label = _string(raw, "source_label", 300)
     url = _string(raw, "source_url", 2_048)
     excerpt = _string(raw, "source_excerpt", MAX_SNAPSHOT_CHARS)
-    if url:
-        parsed = urlsplit(url)
-        if parsed.scheme not in {"http", "https"} or not parsed.hostname or parsed.username or parsed.password:
-            raise ValueError("Invalid source reference")
+    if not valid_source_url(url):
+        raise ValueError("Invalid source reference")
     return label, url, excerpt
+
+
+def _capture(raw: dict) -> tuple[str, bool]:
+    if type(raw.get("truncated")) is not bool or "content" not in raw:
+        raise ValueError("Invalid investigation snapshot")
+    return _string(raw, "content", MAX_SNAPSHOT_CHARS), raw["truncated"]
+
+
+def _restore_review(raw: dict, owner_key: str, saved_ids: dict[str, str], mappings: dict[str, str]) -> InvestigationReview:
+    # The report interpolates this field into a Markdown heading.
+    timestamp = _timestamp(raw.get("reviewed_at"))
+    if not timestamp or "inputs" not in raw:
+        raise ValueError("Incomplete investigation review")
+    content, truncated = _capture(raw)
+    # The earliest v1 receipts predate finding attribution. Never backfill
+    # their historical fields from the current investigation.
+    question = _string(raw, "question", 4_000)
+    criteria = _string(raw, "success_criteria", 8_000)
+    role = _string(raw, "role", 32)
+    source = _source(raw)
+    if any((question, criteria, role, *source)) and (not question.strip() or role not in ROLES):
+        raise ValueError("Incomplete investigation review context")
+    remaining = MAX_REVIEW_CHARS - len(content) - len(source[2])
+    inputs = []
+    seen = {owner_key}
+    for snapshot in _records(raw, "inputs", MAX_ITEMS - 1):
+        key = _identity(snapshot, "key")
+        saved_id = _string(snapshot, "node_id", 160)
+        if not saved_id or key in seen or (key in saved_ids and saved_ids[key] != saved_id):
+            raise ValueError("Invalid review input identity")
+        seen.add(key)
+        # Removing then re-annotating the same node creates a new item. Its
+        # new annotation must never inherit an old snapshot's identity.
+        node_id = mappings[saved_id] if key in saved_ids else f"missing:{key}"
+        row = InputSnapshot(
+            node_id, key, _string(snapshot, "title", 300), _identity(snapshot, "fingerprint", fingerprint=True),
+            *_capture(snapshot), *_source(snapshot),
+        )
+        remaining -= len(row.content) + len(row.source_excerpt)
+        if remaining < 0:
+            raise ValueError("Oversized investigation review")
+        inputs.append(row)
+    return InvestigationReview(
+        timestamp, _string(raw, "note", 8_000), _identity(raw, "fingerprint", fingerprint=True),
+        content, _identity(raw, "own_fingerprint", fingerprint=True), tuple(inputs), truncated,
+        question, criteria, role, *source,
+    )
 
 
 def restore_investigation(raw: Any, ids: dict[str, str]) -> InvestigationState | None:
@@ -83,55 +137,30 @@ def restore_investigation(raw: Any, ids: dict[str, str]) -> InvestigationState |
         if not question.strip():
             return None
         state = InvestigationState(question, _string(raw, "success_criteria", 8_000))
-        mappings = dict(ids)
-        seen_keys: set[str] = set()
-        seen_nodes: set[str] = set()
+        mappings: dict[str, str] = {}
+        saved_ids: dict[str, str] = {}
         items = []
-        pending = []
-        for row in _records(raw, "items", MAX_ITEMS):
+        pending = _records(raw, "items", MAX_ITEMS)
+        for row in pending:
             key = _identity(row, "key")
             node_id = _string(row, "node_id", 160)
             role = row.get("role")
-            if not node_id or key in seen_keys or node_id in seen_nodes or role not in ROLES:
+            if not node_id or key in saved_ids or node_id in mappings or role not in ROLES:
                 raise ValueError("Invalid investigation item")
-            seen_keys.add(key)
-            seen_nodes.add(node_id)
-            mapped_id = ids.get(node_id, f"missing:{key}")
-            mappings[node_id] = mapped_id
-            item = InvestigationItem(mapped_id, role, key, _string(row, "title", 300), *_source(row))
-            items.append(item)
-            pending.append(row)
+            saved_ids[key] = node_id
+            mapped_id = ids.get(node_id) if not node_id.startswith("missing:") else None
+            mappings[node_id] = mapped_id or f"missing:{key}"
+            items.append(InvestigationItem(mappings[node_id], role, key, _string(row, "title", 300), *_source(row)))
+        if len(set(mappings.values())) != len(mappings):
+            raise ValueError("Ambiguous investigation item")
 
         def remap(node_id: str) -> str:
-            return mappings.get(node_id, "missing:" + hashlib.sha256(node_id.encode()).hexdigest()[:32])
+            if node_id in mappings:
+                return mappings[node_id]
+            if re.fullmatch(r"missing:[a-f0-9]{32}", node_id):
+                return node_id
+            return "missing:" + hashlib.sha256(node_id.encode()).hexdigest()[:32]
 
-        for index, row in enumerate(pending):
-            reviews = []
-            for review in _records(row, "reviews", MAX_REVIEWS):
-                try:
-                    inputs = []
-                    for snapshot in _records(review, "inputs", MAX_ITEMS):
-                        truncated = snapshot.get("truncated", False)
-                        if type(truncated) is not bool:
-                            raise ValueError("Invalid truncation flag")
-                        inputs.append(InputSnapshot(
-                            remap(_string(snapshot, "node_id", 160)), _identity(snapshot, "key"),
-                            _string(snapshot, "title", 300), _identity(snapshot, "fingerprint", fingerprint=True),
-                            _string(snapshot, "content", MAX_SNAPSHOT_CHARS), truncated, *_source(snapshot),
-                        ))
-                    truncated = review.get("truncated", False)
-                    if type(truncated) is not bool:
-                        raise ValueError("Invalid truncation flag")
-                    reviews.append(InvestigationReview(
-                        _string(review, "reviewed_at", 64), _string(review, "note", 8_000),
-                        _identity(review, "fingerprint", fingerprint=True),
-                        _string(review, "content", MAX_SNAPSHOT_CHARS),
-                        _identity(review, "own_fingerprint", fingerprint=True), tuple(inputs), truncated,
-                    ))
-                except (TypeError, ValueError):
-                    # A corrupt historical receipt is never an implicit review.
-                    continue
-            items[index] = replace(items[index], reviews=tuple(reviews))
         links = []
         seen_links: set[str] = set()
         for row in _records(raw, "links", MAX_LINKS):
@@ -143,10 +172,31 @@ def restore_investigation(raw: Any, ids: dict[str, str]) -> InvestigationState |
             links.append(InvestigationLink(link_id, remap(_string(row, "source_id", 160)),
                                            remap(_string(row, "target_id", 160)), relation))
         state = replace(state, items=tuple(items), links=tuple(links))
-        if captured_chars(state) > MAX_CAPTURED_CHARS:
-            # Retain the investigation, but do not accept oversized review
-            # history from an archive as trustworthy currentness metadata.
-            state = replace(state, items=tuple(replace(item, reviews=()) for item in items))
-        return state
+        remaining = MAX_CAPTURED_CHARS
+        for index, row in enumerate(pending):
+            reviews = []
+            latest_invalid = row.get("latest_review_invalid", False) is not False
+            history = row.get("reviews", [])
+            if not isinstance(history, (list, tuple)) or len(history) > MAX_REVIEWS:
+                continue
+            for position, review in enumerate(history):
+                try:
+                    if not isinstance(review, dict):
+                        raise ValueError("Invalid investigation review")
+                    receipt = _restore_review(review, items[index].key, saved_ids, mappings)
+                except (TypeError, ValueError):
+                    # Keep valid history without promoting an older receipt
+                    # to current, including on the next save and reopen.
+                    if position == len(history) - 1:
+                        latest_invalid = True
+                    continue
+                remaining -= _review_chars(receipt)
+                if remaining < 0:
+                    # Retain the investigation but reject oversized history
+                    # before materializing the rest of the archive.
+                    return state
+                reviews.append(receipt)
+            items[index] = replace(items[index], reviews=tuple(reviews), latest_review_invalid=latest_invalid)
+        return replace(state, items=tuple(items))
     except (TypeError, ValueError, RecursionError):
         return None

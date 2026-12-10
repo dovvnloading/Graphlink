@@ -443,6 +443,17 @@ describe("requestNewChat", () => {
     expect(store.newChat).toHaveBeenCalledOnce();
   });
 
+  it("asks before leaving an investigation with only a question", async () => {
+    const store = makeStore();
+    store.getScene().investigation = { question: "Which database?", successCriteria: "",
+      items: [], links: [], affectedNodeIds: [], runnableNodeIds: [] };
+    const confirmFn = vi.fn().mockResolvedValue(false);
+    // @ts-expect-error - test double
+    await requestNewChat(store, confirmFn);
+    expect(confirmFn).toHaveBeenCalledOnce();
+    expect(store.newChat).not.toHaveBeenCalled();
+  });
+
   it("asks even when a previously saved chat has an empty canvas", async () => {
     const store = makeStore([], true);
     const confirmFn = vi.fn().mockResolvedValue(false);

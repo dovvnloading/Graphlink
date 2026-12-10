@@ -3209,7 +3209,7 @@ function CanvasInner({
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Delete" && event.key !== "Backspace") return;
-      if (selectedConnectionId === null) return;
+      if (selectedConnectionId === null || overlays.openSurface || event.defaultPrevented) return;
       const target = event.target as HTMLElement | null;
       // Never while typing.
       if (target && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName))) return;
@@ -3217,7 +3217,6 @@ function CanvasInner({
       if (connection?.data?.role === "investigation") {
         // Semantic relationship edits are reviewed in their own inspector,
         // never routed through structural removeEdges.
-        if (overlays.openSurface) return;
         event.preventDefault();
         store.setSelectedNodeId(connection.target);
         overlays.open("investigation", "dialog");
@@ -3337,7 +3336,9 @@ function CanvasInner({
         // fitView's one-shot initial auto-fit at an arbitrary zoom level.
         minZoom={0.1}
         maxZoom={2.5}
-        deleteKeyCode={DELETE_KEY_CODES}
+        // React Flow listens on document. A dialog or selected connection
+        // owns Delete, even when a canvas node is still selected behind it.
+        deleteKeyCode={overlays.openSurface || selectedConnectionId !== null ? null : DELETE_KEY_CODES}
         proOptions={PRO_OPTIONS}
         defaultEdgeOptions={DEFAULT_EDGE_OPTIONS}
         /*
@@ -3461,7 +3462,7 @@ function CanvasInner({
           </ViewportPortal>
         )}
       </ReactFlow>
-      {scene.nodes.length === 0 && <EmptyGraph store={store} />}
+      {scene.nodes.length === 0 && <EmptyGraph store={store} question={scene.investigation?.question} />}
       <ChatRerunDialog store={store} nodeId={rerunNodeId} onRunBoundNodes={openBoundNodes} />
       </ScientificWorkspace>
       </WorkflowCanvasProvider>

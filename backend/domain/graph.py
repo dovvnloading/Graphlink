@@ -451,8 +451,8 @@ class SceneDocument(
         return ops
 
     def has_authored_content(self) -> bool:
-        """Whether the canvas contains nodes or independently authored navigation pins."""
-        return bool(self.nodes or self.pins.records)
+        """A question or a navigation pin can exist before the first node."""
+        return bool(self.nodes or self.pins.records or self.investigation is not None)
 
     # -- nodes -------------------------------------------------------------
 

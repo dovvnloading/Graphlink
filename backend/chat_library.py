@@ -2007,8 +2007,8 @@ def _resolve_seed_message(document: SceneDocument) -> str:
     from its first message instead of the empty-canvas "New Chat" fallback.
 
     Without a user message, use the first chat message or conversation turn
-    as a best-effort title. Ignore non-chat node content, so a canvas with
-    only notes or other non-chat nodes retains the "New Chat" fallback.
+    as a best-effort title. An investigation without messages uses its
+    question. Ordinary notes still retain the "New Chat" fallback.
     """
     first_content: str | None = None
     for node in document.nodes.values():
@@ -2031,7 +2031,7 @@ def _resolve_seed_message(document: SceneDocument) -> str:
                         first_content = text
                     if message.get("role") == "user":
                         return text
-    return first_content or "New Chat"
+    return first_content or (document.investigation.question if document.investigation else "New Chat")
 
 
 def _existing_title_or_content_title(row: dict[str, Any], document: SceneDocument) -> str:

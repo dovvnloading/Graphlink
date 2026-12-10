@@ -35,6 +35,25 @@ def example():
     return document
 
 
+def test_failed_example_leaves_existing_canvas_and_undo_history_alone(monkeypatch):
+    document = SceneDocument()
+    original, _ = document.record_command("addNote", "user", lambda: document.add_note(0, 0))
+    before = document.scene_payload()
+
+    def interrupted(*args):
+        raise SceneError("Could not calculate the example")
+
+    monkeypatch.setattr(SceneDocument, "create_table_output", interrupted)
+    with pytest.raises(SceneError, match="Could not calculate"):
+        document.record_command("startInvestigation", "user", lambda: start_investigation(
+            document, EXAMPLE_QUESTION, EXAMPLE_CRITERIA, "example"))
+    assert document.scene_payload() == before
+    assert document.investigation is None
+    assert document.nodes == {original.id: original}
+    document.undo()
+    assert not document.nodes
+
+
 def test_example_is_honest_reproducible_and_has_no_automatic_human_review():
     document = example()
     state = investigation_payload(document)

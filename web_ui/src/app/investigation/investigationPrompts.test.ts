@@ -38,13 +38,30 @@ describe("investigation Builder task", () => {
     expect(goal.indexOf('"nodeId": "n2"')).toBeLessThan(goal.indexOf('"nodeId": "n1"'));
   });
 
-  it("bounds attached context and distinguishes omitted data", () => {
-    const items = Array.from({ length: 50 }, (_, index) => ({ ...item(`n${index}`), contentPreview: "x".repeat(10000) }));
+  it("persists only a bounded index, without duplicating evidence, sources or review notes", () => {
+    const items = Array.from({ length: 50 }, (_, index) => ({
+      ...item(`n${index}`), contentPreview: "private body " + "x".repeat(10000),
+      title: "private title", sourceLabel: "private label", sourceUrl: "https://example.org/?token=secret",
+      sourceExcerpt: "private excerpt", reviewNote: "private note", missingNodeIds: ["private-id"],
+    }));
     const goal = buildInvestigationGoal(scene(items));
     expect(goal).toContain('"itemsOmitted": 26');
-    expect(goal).toContain('"excerptTruncated": true');
-    expect(goal).not.toContain("x".repeat(1601));
+    expect(goal).toContain('"contextTruncated": true');
+    expect(goal).not.toMatch(/private|token=secret|contentExcerpt|sourceUrl|missingNodeIds/);
+    expect(goal.length).toBeLessThan(6000);
     expect(goal).not.toContain('"nodeId": "n24"');
+  });
+
+  it("omits long planning fields whole, including text that expands when JSON encoded", () => {
+    const state = scene();
+    const investigation = { ...state.investigation!, question: "large field " + "x".repeat(4000),
+      successCriteria: "escaped field " + "\n".repeat(1500) };
+    const goal = buildInvestigationGoal({ ...state, investigation });
+    expect(goal).toContain('"contextTruncated": true');
+    expect(goal).toContain('"question": null');
+    expect(goal).toContain('"successCriteria": null');
+    expect(goal).not.toMatch(/large field|escaped field/);
+    expect(goal).toContain("investigation.read first");
   });
 
   it("refuses an absent investigation or deleted selected item", () => {

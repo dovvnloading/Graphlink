@@ -10,7 +10,7 @@ import { InlineAlert } from "../ui/InlineAlert";
 import { SegmentedControl } from "../ui/SegmentedControl";
 import { Icon } from "../ui/icons/Icon";
 import { formatCount } from "../ui/format";
-import { InvestigationDetail, InvestigationStatus } from "./InvestigationDetail";
+import { InvestigationDetail, InvestigationStatus, type ItemEditor, type ReviewDraft } from "./InvestigationDetail";
 import { InvestigationAddItem, InvestigationQuestionEditor, InvestigationStart } from "./InvestigationForms";
 import { investigationRoles, roleLabel } from "./investigationPresentation";
 import { buildInvestigationGoal } from "./investigationPrompts";
@@ -22,12 +22,27 @@ function InvestigationWorkspace({ store }: { store: SceneStore }) {
   const flow = useReactFlow();
   const [selectedId, setSelectedId] = useState(() => store.getSelectedNodeId() ?? "");
   const [filter, setFilter] = useState("all");
-  const [editor, setEditor] = useState<"add" | "question" | null>(null);
+  const [editor, setEditor] = useState<"add" | "question" | ItemEditor | null>(null);
+  const [drafts, setDrafts] = useState(() => new Map<string, ReviewDraft>());
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const working = useRef(false);
   const active = useRef(true);
   useEffect(() => { active.current = true; return () => { active.current = false; }; }, []);
+
+  function updateDraft(nodeId: string, draft?: ReviewDraft) {
+    setDrafts(previous => {
+      const next = new Map(previous);
+      if (draft) next.set(nodeId, draft);
+      else next.delete(nodeId);
+      return next;
+    });
+  }
+
+  function changeEditor(next: typeof editor) {
+    setError("");
+    setEditor(next);
+  }
 
   function run(work: () => Promise<void>) {
     if (working.current) return;
@@ -61,7 +76,12 @@ function InvestigationWorkspace({ store }: { store: SceneStore }) {
 
   const needsReview = investigation.items.filter(item => item.reviewStatus === "needs_review");
   const visibleItems = filter === "review" ? needsReview : investigation.items;
-  const selected = visibleItems.find(item => item.nodeId === selectedId) ?? visibleItems[0];
+  // A scene update can remove an item from the active filter while editing.
+  // Keep the original target until the save succeeds or the user cancels.
+  const itemEditor = typeof editor === "object" ? editor : null;
+  const selected = itemEditor?.item ?? visibleItems.find(item => item.nodeId === selectedId) ?? visibleItems[0];
+  const canNavigate = editor === null && !busy;
+  const hasSteps = investigation.runnableNodeIds.length > 0;
   const stats = [
     ["Assumptions", investigation.items.filter(item => item.role === "assumption").length],
     ["Evidence", investigation.items.filter(item => item.role === "evidence").length],
@@ -75,39 +95,42 @@ function InvestigationWorkspace({ store }: { store: SceneStore }) {
       <div><h2>{investigation.question}</h2>
         {investigation.successCriteria && <p className="investigation-muted">{investigation.successCriteria}</p>}</div>
       <div className="investigation-actions">
-        <Button size="sm" variant="ghost" iconStart="edit" disabled={busy} onClick={() => setEditor("question")}>Edit question</Button>
+        <Button size="sm" variant="ghost" iconStart="edit" disabled={!canNavigate} onClick={() => changeEditor("question")}>Edit question</Button>
         <Button size="sm" variant="ghost" iconStart="download" disabled={busy} onClick={() => run(async () => {
           downloadTextFile(await store.exportInvestigation(), "graphlink-investigation.md");
         })}>Export report</Button>
       </div>
     </header>
     <dl className="investigation-stats">{stats.map(([label, count]) => <div key={label}><dt>{label}</dt><dd>{formatCount(count)}</dd></div>)}</dl>
-    {needsReview.length > 0 && <InlineAlert variant="warning" title={formatCount(needsReview.length) + " item" + (needsReview.length === 1 ? " needs" : "s need") + " review"}
-      body="An input changed after review. Inspect the differences, update the work that depends on it, and reassess the conclusion."
-      action={investigation.runnableNodeIds.length ? { label: "Preview affected steps", onClick: () => {
-        store.requestGraphRunnerNodes(investigation.runnableNodeIds);
+    {(needsReview.length > 0 || hasSteps) && <InlineAlert variant="warning"
+      title={needsReview.length ? formatCount(needsReview.length) + " item" + (needsReview.length === 1 ? " needs" : "s need") + " review" : "Check the calculation results"}
+      body={needsReview.length ? "Inspect changed or unavailable inputs and reassess the work that depends on them."
+        : "Some calculations need fresh results before you can record a review."}
+      action={hasSteps && canNavigate ? { label: "Preview affected steps", onClick: () => {
+        store.requestGraphRunnerNodes(investigation.runnableNodeIds, "through");
         overlays.open("graph-runner", "dialog");
       } } : undefined} />}
     <div className="investigation-actions">
-      {editor === null && <Button variant="primary" iconStart="plus" disabled={busy} onClick={() => setEditor("add")}>Add an item</Button>}
+      {editor === null && <Button variant="primary" iconStart="plus" disabled={busy} onClick={() => changeEditor("add")}>Add an item</Button>}
       <Button iconStart="builder" loading={busy} disabled={editor !== null} onClick={() => askAi()}>Ask AI to investigate</Button>
       <span className="investigation-muted investigation-small">Uses your selected model to draft a plan. Review it before execution.</span>
     </div>
-    {editor === "question" ? <InvestigationQuestionEditor investigation={investigation} store={store} run={run} busy={busy} onDone={() => setEditor(null)} />
+    {editor === "question" ? <InvestigationQuestionEditor investigation={investigation} store={store} run={run} busy={busy} onDone={() => changeEditor(null)} />
       : editor === "add" ? <InvestigationAddItem nodes={scene.nodes} investigation={investigation} store={store} run={run} busy={busy}
-        onDone={nodeId => { setEditor(null); if (nodeId) { setFilter("all"); setSelectedId(nodeId); } }} />
+        onDone={nodeId => { changeEditor(null); if (nodeId) { setFilter("all"); setSelectedId(nodeId); } }} />
         : <div className="investigation-layout">
           <aside aria-label="Investigation items">
-            <SegmentedControl label="Investigation view" value={filter} onChange={setFilter} options={[
+            <SegmentedControl label="Investigation view" value={filter} disabled={!canNavigate} onChange={value => { setError(""); setFilter(value); }} options={[
               { value: "all", label: "All items" },
               { value: "review", label: "Needs review (" + formatCount(needsReview.length) + ")" },
             ]} />
             <ul className="investigation-list">{visibleItems.map(item => <li key={item.nodeId}>
               <Button variant="ghost" className="investigation-item" aria-label={roleLabel(item.role) + ": " + item.title}
-                aria-pressed={selected?.nodeId === item.nodeId} onClick={() => setSelectedId(item.nodeId)}>
+                disabled={!canNavigate} aria-pressed={selected?.nodeId === item.nodeId} onClick={() => { setError(""); setSelectedId(item.nodeId); }}>
                 <span className="investigation-item-meta"><Icon name={investigationRoles.find(option => option.value === item.role)?.icon ?? "node-note"} size="sm" />{roleLabel(item.role)}</span>
                 <span className="investigation-item-title">{item.title}</span>
                 <InvestigationStatus status={item.reviewStatus} />
+                {drafts.has(item.nodeId) && <span className="investigation-small">Unsaved review note</span>}
               </Button>
             </li>)}</ul>
             {!visibleItems.length && <p className="investigation-muted investigation-small">
@@ -115,6 +138,7 @@ function InvestigationWorkspace({ store }: { store: SceneStore }) {
             </p>}
           </aside>
           {selected ? <InvestigationDetail key={selected.nodeId} item={selected} investigation={investigation} nodes={scene.nodes}
+            editor={itemEditor} onEdit={changeEditor} draft={drafts.get(selected.nodeId)} onDraft={draft => updateDraft(selected.nodeId, draft)}
             store={store} run={run} busy={busy} onShowNode={showNode} onChallenge={() => askAi(selected.nodeId)} />
             : <EmptyState size="sm" icon={filter === "review" ? "status-success" : "branch"}
               title={filter === "review" ? "No changed inputs to review" : "Build an answer you can revisit"}

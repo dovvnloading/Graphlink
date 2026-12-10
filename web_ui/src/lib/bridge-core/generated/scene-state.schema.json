@@ -158,7 +158,25 @@
                     "note": {
                       "type": "string"
                     },
+                    "question": {
+                      "type": "string"
+                    },
                     "reviewedAt": {
+                      "type": "string"
+                    },
+                    "role": {
+                      "type": "string"
+                    },
+                    "sourceExcerpt": {
+                      "type": "string"
+                    },
+                    "sourceLabel": {
+                      "type": "string"
+                    },
+                    "sourceUrl": {
+                      "type": "string"
+                    },
+                    "successCriteria": {
                       "type": "string"
                     }
                   },

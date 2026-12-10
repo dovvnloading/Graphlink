@@ -702,13 +702,14 @@ def _restore_image_payload(payload: dict[str, Any], document: SceneDocument) -> 
     # is what lets the externalization roll out without a destructive
     # migration over real user data.
     image_bytes = b""
-    mime_type = "image/png"
+    # Both inline images and external references contribute the MIME type
+    # to reviewed evidence. Older inline payloads implicitly used PNG.
+    mime_type = str(payload.get("mime_type") or "image/png")
     asset_ref = payload.get("asset_ref")
     if asset_store is not None and isinstance(asset_ref, str) and asset_ref:
         stored = asset_store.get(asset_ref)
         if stored is not None:
             image_bytes = stored
-            mime_type = str(payload.get("mime_type") or "image/png")
         else:
             # A ref the store has never seen degrades to "this image does not
             # render", never to "this chat will not load" - the conversation is
@@ -719,7 +720,7 @@ def _restore_image_payload(payload: dict[str, Any], document: SceneDocument) -> 
             # next save overwrite it with an empty inline payload and lose the
             # picture for good.
             node.state.unresolved_asset_ref = asset_ref
-            node.state.unresolved_asset_mime_type = str(payload.get("mime_type") or "image/png")
+            node.state.unresolved_asset_mime_type = mime_type
 
     if not image_bytes:
         raw_b64 = payload.get("image_bytes")
@@ -2506,11 +2507,23 @@ def _restore_chat_into_document(
                     if isinstance(saved_id, str) and saved_id:
                         by_payload_id[saved_id] = restored_id
     document.graph_runs = restore_graph_runs(chat_data.get("graph_runs"), by_payload_id)
-    document.investigation = restore_investigation(chat_data.get("investigation"), by_payload_id)
-    if document.investigation is not None:
-        for item in document.investigation.items:
-            if item.node_id in document.nodes:
-                document.nodes[item.node_id].title = item.title
+    if isinstance(chat_data.get("investigation"), dict):
+        # The generic map is last-write-wins. Never let a duplicate ID in
+        # an imported graph attach evidence or a review to the wrong node.
+        counts = Counter(
+            row["id"] for rows in (node_payloads, notes_data, chat_data.get("charts"),
+                                   chat_data.get("frames"), chat_data.get("containers"))
+            if isinstance(rows, list) for row in rows if isinstance(row, dict) and isinstance(row.get("id"), str)
+        )
+        unique_ids = {old: new for old, new in by_payload_id.items() if counts[old] == 1}
+        document.investigation = restore_investigation(chat_data["investigation"], unique_ids)
+        if document.investigation is not None:
+            # The bounded investigation title fills gaps (notably SQL notes).
+            # Preserve full titles already persisted by document/plugin nodes.
+            titled = {new for index, new in all_nodes_map.items() if node_payloads[index].get("title")}
+            for item in document.investigation.items:
+                if item.title and item.node_id in document.nodes and item.node_id not in titled:
+                    document.nodes[item.node_id].title = item.title
 
     from graphlink_plugins.mcp_connect.core import remap_sources as remap_mcp_sources
     remap_mcp_sources(document, by_payload_id)

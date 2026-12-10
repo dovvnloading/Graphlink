@@ -22,6 +22,8 @@ class StartInvestigationArgs:
     question: str
     successCriteria: str
     template: Literal["blank", "starter", "example"] = "blank"
+    expectedQuestion: str | None = None
+    expectedSuccessCriteria: str | None = None
 
 
 @dataclass
@@ -44,7 +46,10 @@ class InvestigationNoteArgs:
 
 @dataclass
 class InvestigationNodeArgs:
+    WIRE_OMITS_DEFAULTS: ClassVar[bool] = True
     nodeId: str
+    expectedFingerprint: str | None = None
+    expectedReviewedAt: str | None = None
 
 
 @dataclass
@@ -78,12 +83,22 @@ def register_investigation_intents(bus: SessionBus, document: SceneDocument) -> 
         await publish_scene()
         return result
 
-    async def start(question, success_criteria, template="blank"):
+    async def start(question, success_criteria, template="blank", expected_question=None, expected_success_criteria=None):
+        # An empty expected question means create-only. Omitted expectations
+        # keep the original positional API available to existing callers.
+        state = document.investigation
+        if ((expected_question is not None and expected_question != (state.question if state else ""))
+                or (expected_success_criteria is not None
+                    and expected_success_criteria != (state.success_criteria if state else ""))):
+            raise IntentValidationError(["The question or success criteria changed. Check the latest investigation before saving."])
         await mutate("startInvestigation", lambda: start_investigation(document, question, success_criteria, template),
                      node_ids=question_note_ids(document))
         return investigation_payload(document)
 
     async def set_item(node_id, role, source_label="", source_url="", source_excerpt="", expected_fingerprint=""):
+        state = document.investigation
+        if not expected_fingerprint and state and any(item.node_id == node_id for item in state.items):
+            raise IntentValidationError(["This item was already added. Open its details to edit the current attribution."])
         await mutate("setInvestigationItem", lambda: set_investigation_item(
             document, node_id, role, source_label, source_url, source_excerpt, expected_fingerprint,
         ))
@@ -92,7 +107,13 @@ def register_investigation_intents(bus: SessionBus, document: SceneDocument) -> 
     async def add_note(role, title, content):
         return await mutate("addInvestigationNote", lambda: add_investigation_note(document, role, title, content))
 
-    async def remove_item(node_id):
+    async def remove_item(node_id, expected_fingerprint=None, expected_reviewed_at=None):
+        if expected_fingerprint is not None or expected_reviewed_at is not None:
+            state = investigation_payload(document)
+            item = next((row for row in state["items"] if row["nodeId"] == node_id), None) if state else None
+            if (item is None or (expected_fingerprint is not None and item["currentFingerprint"] != expected_fingerprint)
+                    or (expected_reviewed_at is not None and item["reviewedAt"] != expected_reviewed_at)):
+                raise IntentValidationError(["This item or its reviews changed. Check the latest details before removing it."])
         await mutate("removeInvestigationItem", lambda: remove_investigation_item(document, node_id))
         return investigation_payload(document)
 

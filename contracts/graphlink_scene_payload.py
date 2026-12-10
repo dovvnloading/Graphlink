@@ -975,6 +975,12 @@ class InvestigationReviewRow:
     contentSnapshot: str
     contentTruncated: bool
     inputSnapshots: list[InvestigationInputSnapshotRow]
+    question: str | None = None
+    successCriteria: str | None = None
+    role: str | None = None
+    sourceLabel: str | None = None
+    sourceUrl: str | None = None
+    sourceExcerpt: str | None = None
 
 
 @dataclass

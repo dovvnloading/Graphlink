@@ -16,7 +16,7 @@ const HINTS: readonly [ShortcutId, string][] = [
   ["toggle-library", "Chat library"],
 ];
 const CHORDS = discoverShortcutChords();
-export function EmptyGraph({ store }: { store: SceneStore }) {
+export function EmptyGraph({ store, question }: { store: SceneStore; question?: string }) {
   const composerStore = useComposerModelStore();
   const overlays = useOverlays();
   const subscribeRoute = useCallback(
@@ -28,12 +28,12 @@ export function EmptyGraph({ store }: { store: SceneStore }) {
   const noModelReady = composerStore !== null && (!route.provider || !route.modelId);
   return (
     <section className="empty-graph" aria-label="Empty canvas">
-      <EmptyState icon="brand" size="lg" title="What do you want to figure out?"
-        body="Explore a question, connect the evidence, and see what changes when your assumptions do."
+      <EmptyState icon="brand" size="lg" title={question ? "Your investigation" : "What do you want to figure out?"}
+        body={question || "Explore a question, connect the evidence, and see what changes when your assumptions do."}
         actions={
           <>
             <Button variant="primary" iconStart="branch" onClick={() => overlays.open("investigation", "dialog")}>
-              Start an investigation
+              {question ? "Continue investigation" : "Start an investigation"}
             </Button>
             <Button onClick={() => document.getElementById("composer-message-input")?.focus()}>
               Write a message

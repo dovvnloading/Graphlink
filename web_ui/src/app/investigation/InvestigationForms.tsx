@@ -21,14 +21,16 @@ export function InvestigationStart({ store, run, busy }: { store: SceneStore; ru
       <div><h2>What do you want to figure out?</h2>
         <p>Connect assumptions and evidence to a conclusion. When the inputs change, see what needs another look.</p></div>
     </div>
-    <TextArea label="Investigation question" value={question} onValueChange={setQuestion} data-autofocus
-      placeholder="Should we migrate our database?" maxLength={2000} minRows={2} />
-    <TextArea label="What would a useful answer establish?" value={criteria} onValueChange={setCriteria}
+    <TextArea label="Investigation question" value={question} disabled={busy} onValueChange={setQuestion} data-autofocus
+      placeholder="Should we migrate our database?" maxLength={4000} minRows={2} />
+    <TextArea label="What would a useful answer establish?" value={criteria} disabled={busy} onValueChange={setCriteria}
       placeholder="Define the evidence, constraints, or tests that will settle the question." maxLength={8000} minRows={2} />
-    <Select label="Starting structure" value={template} onChange={value => setTemplate(value as "starter" | "blank")}
+    <Select label="Starting structure" value={template} disabled={busy} onChange={value => setTemplate(value as "starter" | "blank")}
       options={[{ value: "starter", label: "Guided investigation", description: "Draft prompts for hypotheses, assumptions, evidence, and a conclusion." },
         { value: "blank", label: "Start empty", description: "Add your own items or connect existing canvas nodes." }]} />
-    <p className="investigation-muted investigation-small">This creates editable notes. You can start without a model and add AI analysis when you are ready.</p>
+    <p className="investigation-muted investigation-small">{template === "blank"
+      ? "Save your question and criteria now. You can add notes and evidence later."
+      : "This creates editable notes. You can start without a model and add AI analysis when you are ready."}</p>
     <div className="investigation-actions">
       <Button variant="primary" iconStart="plus" loading={busy} disabled={!question.trim()}
         onClick={() => run(() => store.startInvestigation(question.trim(), criteria.trim(), template))}>Create investigation</Button>
@@ -44,14 +46,18 @@ export function InvestigationStart({ store, run, busy }: { store: SceneStore; ru
 export function InvestigationQuestionEditor({ investigation, store, run, busy, onDone }: {
   investigation: InvestigationStateRow; store: SceneStore; run: InvestigationAction; busy: boolean; onDone: () => void;
 }) {
-  const [question, setQuestion] = useState(investigation.question);
-  const [criteria, setCriteria] = useState(investigation.successCriteria);
+  const [original] = useState({ question: investigation.question, criteria: investigation.successCriteria });
+  const [question, setQuestion] = useState(original.question);
+  const [criteria, setCriteria] = useState(original.criteria);
   return <div className="investigation-editor">
-    <TextArea label="Investigation question" value={question} onValueChange={setQuestion} maxLength={2000} minRows={2} data-autofocus />
-    <TextArea label="What would a useful answer establish?" value={criteria} onValueChange={setCriteria} maxLength={8000} minRows={2} />
+    <TextArea label="Investigation question" value={question} disabled={busy} onValueChange={setQuestion} maxLength={4000} minRows={2} data-autofocus />
+    <TextArea label="What would a useful answer establish?" value={criteria} disabled={busy} onValueChange={setCriteria} maxLength={8000} minRows={2} />
     <div className="investigation-actions">
       <Button variant="primary" loading={busy} disabled={!question.trim()}
-        onClick={() => run(async () => { await store.startInvestigation(question.trim(), criteria.trim()); onDone(); })}>Save question</Button>
+        onClick={() => run(async () => {
+          await store.startInvestigation(question.trim(), criteria.trim(), "blank", original.question, original.criteria);
+          onDone();
+        })}>Save question</Button>
       <Button variant="ghost" disabled={busy} onClick={onDone}>Cancel</Button>
     </div>
   </div>;
@@ -65,26 +71,27 @@ export function InvestigationAddItem({ nodes, investigation, store, run, busy, o
   const [role, setRole] = useState<InvestigationItemRow["role"]>("assumption");
   const [title, setTitle] = useState("");
   const [content, setContent] = useState("");
-  const [nodeId, setNodeId] = useState("");
   const tracked = new Set(investigation.items.map(item => item.nodeId));
   const available = nodes.filter(node => !tracked.has(node.id));
-  const selected = available.some(node => node.id === nodeId) ? nodeId : available[0]?.id ?? "";
+  const [nodeId, setNodeId] = useState(() => available[0]?.id ?? "");
+  const selected = available.some(node => node.id === nodeId) ? nodeId : "";
   return <section className="investigation-editor" aria-label="Add investigation item">
     <h3>Add an item</h3>
-    <SegmentedControl label="Item source" value={mode} onChange={setMode} options={[
+    <SegmentedControl label="Item source" value={mode} disabled={busy} onChange={setMode} options={[
       { value: "new", label: "New note", icon: "node-note" },
       { value: "existing", label: "Existing canvas node", icon: "link" },
     ]} />
-    <Select label="Item role" value={role} onChange={value => setRole(value as InvestigationItemRow["role"])} options={investigationRoles} />
+    <Select label="Item role" value={role} disabled={busy} onChange={value => setRole(value as InvestigationItemRow["role"])} options={investigationRoles} />
     {mode === "new" ? <>
-      <TextField label="Item title" value={title} onValueChange={setTitle} maxLength={200} data-autofocus
+      <TextField label="Item title" value={title} disabled={busy} onValueChange={setTitle} maxLength={300} data-autofocus
         placeholder={role === "assumption" ? "Expected concurrent users" : "Give this item a short name"} />
-      <TextArea label="Item content" value={content} onValueChange={setContent} maxLength={100000} minRows={4}
+      <TextArea label="Item content" value={content} disabled={busy} onValueChange={setContent} maxLength={256000} minRows={4}
         placeholder={role === "assumption" ? "We expect 5 concurrent users." : "Record what you know, what you suspect, or what you need to test."} />
     </> : <>
-      <Select label="Canvas node" value={selected} onChange={setNodeId} disabled={!available.length}
+      <Select label="Canvas node" value={selected} onChange={setNodeId} disabled={busy || !available.length}
         options={available.map(node => ({ value: node.id, label: node.title || node.kind, description: node.kind }))} />
       {!available.length && <p className="investigation-muted">Every canvas node is already in this investigation. Create a note instead.</p>}
+      {available.length > 0 && !selected && <p role="status">The available nodes changed. Choose a canvas node to attach.</p>}
       <p className="investigation-muted investigation-small">The item follows the original node. Its changes become visible to linked conclusions.</p>
     </>}
     <div className="investigation-actions">
@@ -107,12 +114,12 @@ export function InvestigationMetadataEditor({ item, store, run, busy, onDone }: 
   const [excerpt, setExcerpt] = useState(item.sourceExcerpt);
   const [expectedFingerprint] = useState(item.currentFingerprint);
   return <div className="investigation-editor">
-    <Select label="Item role" value={role} onChange={value => setRole(value as InvestigationItemRow["role"])} options={investigationRoles} />
-    <TextField label="Source label" value={sourceLabel} onValueChange={setSourceLabel} maxLength={300}
+    <Select label="Item role" value={role} disabled={busy} onChange={value => setRole(value as InvestigationItemRow["role"])} options={investigationRoles} />
+    <TextField label="Source label" value={sourceLabel} disabled={busy} onValueChange={setSourceLabel} maxLength={300}
       placeholder="Benchmark run, document page, or your own judgment" />
-    <TextField label="Source URL" type="url" value={sourceUrl} onValueChange={setSourceUrl} maxLength={2048}
+    <TextField label="Source URL" type="url" value={sourceUrl} disabled={busy} onValueChange={setSourceUrl} maxLength={2048}
       placeholder="https://…" description="Optional reference. Changes on this website are not monitored." />
-    <TextArea label="Source excerpt" value={excerpt} onValueChange={setExcerpt} maxLength={16000} minRows={3}
+    <TextArea label="Source excerpt" value={excerpt} disabled={busy} onValueChange={setExcerpt} maxLength={16000} minRows={3}
       description="Record the passage or measurement that matters. This is a source you provide, not an independently verified citation." />
     <div className="investigation-actions">
       <Button variant="primary" loading={busy} onClick={() => run(async () => {
@@ -129,7 +136,7 @@ export function InvestigationTextEditor({ node, store, run, busy, onDone }: {
   const [content, setContent] = useState(node.content);
   const [original] = useState(node.content);
   return <div className="investigation-editor">
-    <TextArea label="Item content" value={content} onValueChange={setContent} maxLength={100000} minRows={5} data-autofocus />
+    <TextArea label="Item content" value={content} disabled={busy} onValueChange={setContent} maxLength={256000} minRows={5} data-autofocus />
     <p className="investigation-muted investigation-small">Saving updates the canvas note and flags affected reviewed conclusions.</p>
     <div className="investigation-actions">
       <Button variant="primary" loading={busy} disabled={content === original} onClick={() => run(async () => {

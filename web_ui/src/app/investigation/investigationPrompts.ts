@@ -1,7 +1,7 @@
 import type { SceneState } from "../../lib/bridge-core/generated/scene-state";
 
 const ITEM_LIMIT = 24;
-const EXCERPT_LIMIT = 1600;
+const FIELD_LIMIT = 2000;
 
 /** A user-visible task handed to the existing bounded, copilot Builder. */
 export function buildInvestigationGoal(scene: SceneState, targetNodeId?: string): string {
@@ -14,23 +14,22 @@ export function buildInvestigationGoal(scene: SceneState, targetNodeId?: string)
   const priority = target
     ? [target, ...investigation.items.filter((item) => item.nodeId !== targetNodeId)]
     : investigation.items;
+  // The goal is persisted on a plan node and sent before any tool calls.
+  // Keep evidence out of it. Omit an oversized field whole so we don't split
+  // credentials at a truncation boundary before the server can redact them.
+  const question = JSON.stringify(investigation.question).length <= FIELD_LIMIT ? investigation.question : null;
+  const criteria = JSON.stringify(investigation.successCriteria).length <= FIELD_LIMIT ? investigation.successCriteria : null;
   const context = {
-    question: investigation.question,
-    successCriteria: investigation.successCriteria,
+    question,
+    successCriteria: criteria,
     targetNodeId: target?.nodeId ?? null,
     items: priority.slice(0, ITEM_LIMIT).map((item) => ({
       nodeId: item.nodeId,
       role: item.role,
-      title: item.title,
-      contentExcerpt: item.contentPreview.slice(0, EXCERPT_LIMIT),
-      excerptTruncated: item.contentPreview.length > EXCERPT_LIMIT,
-      sourceLabel: item.sourceLabel,
-      sourceUrl: item.sourceUrl,
-      sourceExcerpt: item.sourceExcerpt.slice(0, EXCERPT_LIMIT),
       reviewStatus: item.reviewStatus,
-      missingNodeIds: item.missingNodeIds,
     })),
     itemsOmitted: Math.max(0, investigation.items.length - ITEM_LIMIT),
+    contextTruncated: question === null || criteria === null || investigation.items.length > ITEM_LIMIT,
   };
   const task = target
     ? "Challenge the selected conclusion. Identify its strongest counterargument, conflicting evidence, " +
@@ -42,7 +41,8 @@ export function buildInvestigationGoal(scene: SceneState, targetNodeId?: string)
   return [
     task,
     "Use investigation.read first to inspect the live investigation, including its semantic links. " +
-      "The snapshot below may be outdated. Use returned node IDs; never invent IDs.",
+      "The index below omits evidence and may be outdated. Read omitted fields and further pages " +
+      "as needed. Use returned node IDs; never invent IDs.",
     "Keep the work on this canvas: use investigation.create_item for tracked notes; " +
       "investigation.annotate for existing experiment, document or research nodes; " +
       "investigation.link to connect the explicit evidence. Link direction is source to affected target: " +

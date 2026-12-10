@@ -5,13 +5,17 @@ import json
 
 import pytest
 
+from backend.api.intents_investigation import register_investigation_intents
 from backend.domain.graph import SceneDocument
 from backend.domain.investigation import (
+    add_investigation_link,
     add_investigation_note,
     investigation_payload,
     review_investigation_item,
+    set_investigation_item,
     start_investigation,
 )
+from backend.events import IntentValidationError, SessionBus
 from backend.providers.base import ToolCall
 from backend.tools import GRAPH_MUTATE, GRAPH_READ, RunContext, ToolRegistry
 from backend.tools_investigation import register_investigation_tools
@@ -202,3 +206,166 @@ def test_tools_require_an_explicitly_started_investigation():
     assert invoke(registry, context, "investigation.read").is_error
     assert invoke(registry, context, "investigation.create_item", role="claim", title="Unasked", content="A claim").is_error
     assert document.investigation is None and not document.nodes
+
+
+def test_invalid_edits_fail_before_approval_even_with_an_unconstrained_provider():
+    document, registry, context, approvals = setup()
+    node_id = add_investigation_note(document, "evidence", "Trace", "Observed")
+    before = document.investigation
+    proposal = {"role": "claim", "title": "Finding", "content": "Unknown"}
+    for invalid in ({"title": " "}, {"content": "x" * 20_001}, {"title": "x" * 241},
+                    {"content": "\ud800"}, {"role": ["claim"]}, {"reviewed": True}):
+        assert invoke(registry, context, "investigation.create_item", **(proposal | invalid)).is_error
+    for invalid in ({"source_excerpt": "x" * 12_001}, {"source_url": "https://example.org:bad"},
+                    {"source_label": None}, {"review_status": "current"}):
+        assert invoke(registry, context, "investigation.annotate", node_id=node_id, role="evidence", **invalid).is_error
+    assert invoke(registry, context, "investigation.link", source_id=node_id, target_id=node_id, relation="tests").is_error
+    assert not approvals and not document.command_log
+    assert document.investigation is before and list(document.nodes) == [node_id]
+
+
+def test_approval_discloses_complete_attribution_and_cannot_be_reused():
+    from backend.builder import _approval_summary as builder_summary
+    from backend.harness.loop import _approval_summary as harness_summary
+
+    document, registry, context, approvals = setup()
+    node_id = add_investigation_note(document, "evidence", "Trace", "Observed")
+    args = {"node_id": node_id, "role": "evidence", "source_excerpt": "x" * 1000, "source_url": ""}
+    call = ToolCall("proposal", "investigation.annotate", args)
+    for summary in (builder_summary(call, document), harness_summary(call)):
+        assert json.loads(summary.removeprefix("investigation.annotate ")) == args
+    context.session_grants = {call.name}
+    assert registry.approval_for(call.name) == "always"
+    for _ in range(2):
+        assert not invoke(registry, context, call.name, **args).is_error
+    assert approvals == [call.name, call.name]
+
+
+@pytest.mark.parametrize("change", ["proposal", "disclosure", "target", "deleted", "investigation"])
+def test_pending_approval_does_not_apply_to_a_changed_proposal_or_target(change):
+    document, registry, context, _ = setup()
+    node_id = add_investigation_note(document, "evidence", "Trace", "Observed")
+    args = {"node_id": node_id, "role": "claim", "source_label": "Reviewed"}
+    proposal = ToolCall("same-id", "investigation.annotate", args)
+
+    async def approve(call):
+        if change == "proposal":
+            args["source_label"] = "Never disclosed"
+            assert call.arguments["source_label"] == "Reviewed"
+        elif change == "disclosure":
+            call.arguments["source_label"] = "Different disclosure"
+            assert args["source_label"] == "Reviewed"
+        elif change == "target":
+            document.set_note_content(node_id, "Updated while approval was pending")
+        elif change == "deleted":
+            document.nodes.pop(node_id)
+        else:
+            start_investigation(document, "A different question?")
+        return True
+
+    context.request_approval = approve
+    result = asyncio.run(registry.invoke(proposal, context))
+    assert result.is_error and "changed while approval" in result.content
+    assert not document.command_log and not context._approved_fingerprints
+    assert document.investigation.items[0].role == "evidence"
+    assert not document.investigation.items[0].source_label
+
+
+def test_all_incoming_relationships_are_reachable_within_an_item_page():
+    document, registry, context, approvals = setup()
+    ids = [add_investigation_note(document, "claim", f"Finding {i}", "Draft") for i in range(14)]
+    for index, target in enumerate(ids):
+        for source in ids[:index]:
+            add_investigation_link(document, source, target, "supports")
+    page = json.loads(invoke(registry, context, "investigation.read").content)
+    assert len(page["links"]) == 80 and page["next_link_offset"] == 80
+    assert page["next_offset"] is None and page["links_truncated"]
+    rest = json.loads(invoke(registry, context, "investigation.read", link_offset=80).content)
+    assert rest["next_link_offset"] is None and not rest["links_truncated"]
+    assert page["links"] + rest["links"] == investigation_payload(document)["links"]
+    assert invoke(registry, context, "investigation.read", link_offset=True).is_error
+    assert invoke(registry, context, "investigation.read", unexpected="input").is_error
+    assert not approvals
+
+
+def test_read_redacts_sensitive_fields_before_excerpt_limits_without_changing_saved_sources():
+    document, registry, context, _ = setup()
+    token = "sk-" + "s" * 30
+    source_url = "https://example.org/log?token=shortsecret&run=12"
+    start_investigation(document, f"Check {token}", "Inspect /home/someone/private.csv")
+    content = "x" * 1187 + token
+    node_id = add_investigation_note(document, "evidence", f"Trace {token}", content)
+    set_investigation_item(document, node_id, "evidence", f"Source {token}", source_url, content)
+
+    result = invoke(registry, context, "investigation.read")
+    assert not result.is_error
+    assert all(value not in result.content for value in ("sk-sss", "shortsecret", "private.csv"))
+    row = json.loads(result.content)["items"][0]
+    assert row["source_url"] == "https://example.org/log?token=[redacted]&run=12"
+    assert row["content"] == row["source_excerpt"] == "x" * 1187 + "[redacted]"
+    assert document.investigation.items[0].source_url == source_url
+    assert document.nodes[node_id].content == content
+
+
+def test_generated_investigation_goal_is_scrubbed_before_storage_and_planning(monkeypatch):
+    from backend import builder
+    from backend.tests.test_canvas import drain_runs, make_bus_with_dispatcher
+
+    async def scenario():
+        bus, document, _recorder, dispatcher = make_bus_with_dispatcher()
+        seen = []
+
+        def plan(goal, **_kwargs):
+            seen.append(goal)
+            return [{"id": "s1", "title": "Inspect the evidence", "status": "pending", "detail": ""}]
+
+        monkeypatch.setattr(builder, "plan_steps_for_goal", plan)
+        goal = 'Check {"question": "https://example.org/log?token=shortsecret", "successCriteria": "/home/me/file"}'
+        node_id = await bus.dispatch_intent("builder", "start", [goal, "copilot", 12, 150_000, 900, None, True])
+        await drain_runs(dispatcher, "builder")
+        node = document.nodes[node_id]
+        assert seen == [node.content] == [node.state.plan_goal]
+        assert "shortsecret" not in node.content and "/home/me" not in node.content
+        assert "?token=[redacted]" in node.content and "[redacted-path]" in node.content
+        ordinary = await bus.dispatch_intent("builder", "start", ["Summarize /home/me/report.txt"])
+        await drain_runs(dispatcher, "builder")
+        assert seen[-1] == document.nodes[ordinary].content == "Summarize /home/me/report.txt"
+
+    asyncio.run(scenario())
+
+
+def test_intents_refuse_concurrent_question_edits_duplicate_attachment_and_stale_removal():
+    async def scenario():
+        document = SceneDocument()
+        bus = SessionBus("concurrent-edits")
+        bus.register_topic("scene", document.scene_payload)
+        register_investigation_intents(bus, document)
+
+        async def send(name, *args):
+            return await bus.dispatch_intent("scene", name, list(args))
+
+        await send("startInvestigation", "Why?", "A", "blank", "")
+        await send("startInvestigation", "Why?", "B", "blank", "Why?", "A")
+        for expected in ([""], ["Why?", "A"], ["Other?", "B"]):
+            with pytest.raises(IntentValidationError, match="changed"):
+                await send("startInvestigation", "Stale", "C", "blank", *expected)
+        assert document.investigation.success_criteria == "B"
+        node = document.add_note(0, 0)
+        document.set_note_content(node.id, "Observed")
+        state = await send("setInvestigationItem", node.id, "evidence", "Original source")
+        fingerprint = state["items"][0]["currentFingerprint"]
+        with pytest.raises(IntentValidationError, match="already added"):
+            await send("setInvestigationItem", node.id, "claim")
+        reviewed = await send("reviewInvestigationItem", node.id, fingerprint, "New review")
+        reviewed_at = reviewed["items"][0]["reviewedAt"]
+        before = len(document.command_log)
+        for expected in (["older", reviewed_at], [fingerprint, ""]):
+            with pytest.raises(IntentValidationError, match="changed"):
+                await send("removeInvestigationItem", node.id, *expected)
+        assert len(document.command_log) == before
+        assert document.investigation.items[0].source_label == "Original source"
+        assert document.investigation.items[0].reviews[-1].note == "New review"
+        await send("removeInvestigationItem", node.id, fingerprint, reviewed_at)
+        assert not document.investigation.items and node.id in document.nodes
+
+    asyncio.run(scenario())

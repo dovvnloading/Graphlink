@@ -19,9 +19,9 @@ export function registerNewChatConfirm(confirm: NewChatConfirm): () => void {
   };
 }
 
-/** Pins are authored canvas content even when there are no nodes. */
+/** Pins and investigation questions are authored content even without nodes. */
 export function needsCanvasNavigationConfirmation(scene: ReturnType<SceneStore["getScene"]>): boolean {
-  return scene.nodes.length > 0 || scene.pins.length > 0 || scene.hasSavedChat;
+  return scene.nodes.length > 0 || scene.pins.length > 0 || !!scene.investigation || scene.hasSavedChat;
 }
 
 export async function requestNewChat(store: SceneStore, confirmFn: NewChatConfirm | null = providers.at(-1) ?? null): Promise<void> {

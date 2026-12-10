@@ -298,7 +298,8 @@ def test_intent_schemas_registration_undo_and_read_only_export():
         await send("startInvestigation", "Why?", "Observe")
         first = await send("addInvestigationNote", "evidence", "Source", "Observed value")
         second = await send("addInvestigationNote", "conclusion", "Finding", "Bounded answer")
-        await send("setInvestigationItem", first, "evidence", "Source A", "https://example.com", "Excerpt")
+        await send("setInvestigationItem", first, "evidence", "Source A", "https://example.com", "Excerpt",
+                   row(document, first)["currentFingerprint"])
         link = await send("addInvestigationLink", first, second, "supports")
         before_count = len(document.command_log)
         with pytest.raises(IntentValidationError, match="changed while"):
@@ -541,3 +542,143 @@ def test_html_remains_tracked_and_code_sandbox_tracks_actual_output():
     review(document, code.id)
     code.state.code_sandbox_output = "Different measurement"
     assert row(document, code.id)["reviewStatus"] == "needs_review"
+
+
+@pytest.mark.parametrize("url", [
+    "https://example.com:99999/", "https://@example.com", "https://example.com:bad/",
+    "https://bad host.example.com", "https://example.com\\@private.example.com",
+    "https://exa\nmple.com/", "https://example.com/%20\ud800",
+])
+def test_reject_ambiguous_source_urls_before_edit_or_save(url):
+    document, source, _, _ = investigation()
+    before = document.investigation
+    with pytest.raises(SceneError):
+        set_investigation_item(document, source, "evidence", source_url=url)
+    assert document.investigation is before
+
+
+def test_legacy_model_note_never_breaks_publication_or_leaks_into_ordinary_preview():
+    from backend.domain.nodes_content import _text_digest
+    from graphlink_task_config import LOCAL_PROVIDER_OLLAMA
+
+    document, source, evidence, conclusion = investigation()
+    document.bind_note_model_input(source, evidence, LOCAL_PROVIDER_OLLAMA, "qwen3:8b")
+    separate = add_investigation_note(document, "experiment", "Projection", "")
+    document.bind_note_text_input(source, separate)
+    state = document.scene_payload()["investigation"]
+    assert state["runnableNodeIds"] == [separate] and not state["affectedNodeIds"]
+    with pytest.raises(SceneError, match="saved model connection"):
+        review(document, conclusion)
+    binding = document.nodes[evidence].state.model_text_input
+    binding.last_input_hash = _text_digest(document.nodes[source].content)
+    binding.last_output_hash = _text_digest(document.nodes[evidence].content)
+    review(document, conclusion)
+    document.run_note_text_input(separate)
+    assert not investigation_payload(document)["runnableNodeIds"]
+    document.set_note_content(source, "Different prompt")
+    assert row(document, conclusion)["reviewStatus"] == "needs_review"
+    assert investigation_payload(document)["runnableNodeIds"] == [separate]
+    assert not document.graph_runs
+
+
+def test_preview_includes_only_stale_investigation_outputs_and_their_prerequisites():
+    from backend.domain.graph_runner import plan_graph_run
+
+    document, source, evidence, conclusion = investigation()
+    outside = document.add_note(0, 0)
+    unrelated = document.add_note(0, 0)
+    document.bind_note_text_input(source, outside.id)
+    document.bind_note_text_input(outside.id, evidence)
+    document.bind_note_text_input(evidence, unrelated.id)
+    document.set_note_content(outside.id, "Last saved value")
+    before = investigation_payload(document)
+    assert not before["affectedNodeIds"] and before["runnableNodeIds"] == [evidence]
+    steps = plan_graph_run(document, before["runnableNodeIds"], scope="through")
+    assert [step["nodeId"] for step in steps] == [outside.id, evidence]
+    assert document.nodes[outside.id].content == "Last saved value" and not document.graph_runs
+    document.run_note_text_input(outside.id)
+    document.run_note_text_input(evidence)
+    review(document, conclusion)
+    start_investigation(document, "New question?", "Same computation")
+    assert row(document, conclusion)["reviewStatus"] == "needs_review"
+    assert not investigation_payload(document)["runnableNodeIds"]
+
+
+@pytest.mark.parametrize("damage", [
+    "content", "truncated", "own_fingerprint", "question", "source_label", "missing_input",
+    "input_content", "input_fingerprint", "input_source_excerpt",
+])
+def test_outer_digest_does_not_override_damaged_review_snapshots(damage):
+    document, _, _, conclusion = investigation()
+    review(document, conclusion)
+    raw = save_investigation(document.investigation)
+    receipt = raw["items"][-1]["reviews"][0]
+    if damage == "missing_input":
+        receipt["inputs"] = receipt["inputs"][1:]
+    else:
+        target = receipt["inputs"][0] if damage.startswith("input_") else receipt
+        target[damage.removeprefix("input_")] = True if damage == "truncated" else "0" * 64
+    document.investigation = restore_investigation(raw, {nid: nid for nid in document.nodes})
+    item = row(document, conclusion)
+    assert item["currentFingerprint"] == receipt["fingerprint"]
+    assert item["reviewStatus"] == "needs_review"
+    review(document, conclusion)
+    assert row(document, conclusion)["reviewStatus"] == "current"
+
+
+def test_report_scrubs_private_data_and_preserves_old_context_and_literal_fences():
+    document, source, _, conclusion = investigation()
+    url = "https://example.com/test?token=private-value&case=7"
+    set_investigation_item(document, conclusion, "claim", "Original attribution", url, "Historical passage")
+    document.set_note_content(source, "before" + "`" * 10_000 + "\n## Fake section\n/home/alice/private.txt")
+    review(document, conclusion, "Check sk-12345678901234567890")
+    set_investigation_item(document, conclusion, "conclusion", "Replacement")
+    start_investigation(document, "New question?", "Updated criteria")
+    report = export_investigation(document)
+    assert "private-value" not in report and "/home/alice" not in report and "sk-123456" not in report
+    assert "token=[redacted]&case=7" in report and "[redacted-path]" in report
+    assert all(text in report for text in ("Original attribution", "Historical passage", "Replacement",
+                                           "Use observable evidence", "Updated criteria", "Role at review: claim"))
+    assert "`" * 10_001 + "text\nbefore" in report
+    assert url == row(document, conclusion)["reviewHistory"][0]["sourceUrl"]
+
+
+def test_multimodal_conversation_and_chat_exclude_opaque_data_and_partial_responses():
+    document, _, _, conclusion = investigation()
+    node = document.add_conversation_node(0, 0, None)
+    node.history = [{"role": "user", "content": [{"type": "image_bytes", "data": b"private-image-bytes"}]}]
+    set_investigation_item(document, node.id, "evidence")
+    add_investigation_link(document, node.id, conclusion, "supports")
+    review(document, conclusion)
+    report = export_investigation(document)
+    assert "bytesSha256" in report and "private-image-bytes" not in report
+    node.history[0]["content"][0]["data"] = b"new image"
+    assert row(document, conclusion)["reviewStatus"] == "needs_review"
+    document.append_conversation_assistant_message(node.id, "Partial", incomplete=True)
+    with pytest.raises(SceneError, match="interrupted"):
+        review(document, conclusion)
+    message = document.add_chat_node(0, 0, "Partial answer", False)
+    message.state.response_incomplete = True
+    set_investigation_item(document, message.id, "evidence")
+    with pytest.raises(SceneError, match="interrupted"):
+        review(document, message.id)
+    message.state.content_parts = [{"type": "audio_file", "path": "personal-recording.wav"}]
+    assert "personal-recording.wav" not in export_investigation(document)
+
+
+def test_failed_or_empty_outputs_cannot_be_reviewed_as_valid_results():
+    from backend.domain.model import SceneNode
+    from backend.domain.node_states import ChartState, CodeSandboxState, WebResearchState
+
+    document, _, _, _ = investigation()
+    for kind, state in (
+        ("chart", ChartState(chart_data={"values": [0]}, chart_error="placeholder")),
+        ("code_sandbox", CodeSandboxState(code_sandbox_prompt="Nothing executed")),
+        ("web_research", WebResearchState(research_result={"text": "old"}, research_stage="failed")),
+    ):
+        node = SceneNode(id=kind, x=0, y=0, title=kind, kind=kind, state=state)
+        document.nodes[kind] = node
+        set_investigation_item(document, kind, "evidence", source_excerpt="A description")
+        with pytest.raises(SceneError):
+            review(document, kind)
+        assert not row(document, kind)["reviewHistory"]

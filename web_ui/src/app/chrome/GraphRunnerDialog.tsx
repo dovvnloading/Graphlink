@@ -377,7 +377,7 @@ function Runner({ store }: { store: SceneStore }) {
         options={[
           { value: "all", label: "Whole graph" },
           { value: "selection", label: `Selected nodes (${selectedIds.length})`, disabled: !selectedIds.length },
-          { value: "through", label: "Run to here", disabled: selectedIds.length !== 1 },
+          { value: "through", label: "Run to here", disabled: !selectedIds.length },
           ...(requestedScope === "from" ? [{ value: "from", label: "Re-run from this step" }] : []),
           ...(requestedScope === "failed" ? [{ value: "failed", label: "Run failed steps only" }] : []),
         ]} />
@@ -385,7 +385,7 @@ function Runner({ store }: { store: SceneStore }) {
       <Button disabled={!!busy} onClick={() => overlays.open("workflow-library", "dialog")}>Workflow library</Button>
     </div>
     {scope === "selection" && <p className="runner-note">Includes downstream outputs and the inputs they depend on.</p>}
-    {scope === "through" && <p className="runner-note">Runs only the selected destination and its prerequisites. No downstream steps.</p>}
+    {scope === "through" && <p className="runner-note">Runs only the selected destinations and their prerequisites. No downstream steps.</p>}
     {(scope === "from" || scope === "failed") && <p className="runner-note">Verified current results are reused. Stale preserved prerequisites block the retry rather than repeating external work. Retrying a failed request may incur a new charge.</p>}
     {modelNoteHandoff && <p className="runner-note">The selected note has a saved local-model
       input. Review it below with Preview model step; a separate approval is required to run it.</p>}

@@ -71,7 +71,7 @@ describe("Investigation workbench", () => {
     await user.type(screen.getByRole("textbox", { name: "Investigation question" }), "Which database fits?");
     await user.type(screen.getByRole("textbox", { name: "What would a useful answer establish?" }), "Measured concurrency.");
     await user.click(create);
-    expect(request).toHaveBeenCalledExactlyOnceWith("scene", "startInvestigation", ["Which database fits?", "Measured concurrency.", "starter"]);
+    expect(request).toHaveBeenCalledExactlyOnceWith("scene", "startInvestigation", ["Which database fits?", "Measured concurrency.", "starter", "", ""]);
   });
 
   it("opens the deterministic worked example without requiring a model", async () => {
@@ -79,8 +79,26 @@ describe("Investigation workbench", () => {
     await open(user);
     await user.click(screen.getByRole("button", { name: "Try a worked example" }));
     expect(request).toHaveBeenCalledExactlyOnceWith("scene", "startInvestigation", [
-      "Which option fits our monthly budget?", "Compare monthly totals and revisit the recommendation when a cost assumption changes.", "example",
+      "Which option fits our monthly budget?", "Compare monthly totals and revisit the recommendation when a cost assumption changes.", "example", "", "",
     ]);
+  });
+
+  it("fences question edits against both original fields and retains a rejected draft", async () => {
+    const original = investigation();
+    const { user, request, update } = setup(original);
+    await open(user);
+    await user.click(screen.getByRole("button", { name: "Edit question" }));
+    const field = screen.getByRole("textbox", { name: "Investigation question" });
+    await user.clear(field);
+    await user.type(field, "Migrate this year?");
+    update(makeScene(investigation({ successCriteria: "Compare risk" })));
+    request.mockRejectedValueOnce(new Error("Question changed."));
+    await user.click(screen.getByRole("button", { name: "Save question" }));
+    expect(request).toHaveBeenCalledExactlyOnceWith("scene", "startInvestigation", [
+      "Migrate this year?", original.successCriteria, "blank", original.question, original.successCriteria,
+    ]);
+    expect(await screen.findByRole("alert")).toHaveTextContent("Question changed.");
+    expect(field).toHaveValue("Migrate this year?");
   });
 
   it("opens the canvas-selected item and records an explicit fingerprint-fenced review", async () => {
@@ -106,6 +124,42 @@ describe("Investigation workbench", () => {
     expect(screen.queryByText("Reviewed · inputs unchanged")).toBeNull();
   });
 
+  it("keeps draft reviews per item and requires checking any inputs that changed while drafting", async () => {
+    const { user, request, update } = setup(investigation(), "c");
+    await open(user);
+    const note = () => screen.getByRole("textbox", { name: "Review note" });
+    await user.type(note(), "Checked the workload.");
+    await user.click(screen.getByRole("button", { name: "Assumption: Concurrent users" }));
+    expect(note()).toHaveValue("");
+    const changed = investigation();
+    changed.items[1].currentFingerprint = "new-costs";
+    update(makeScene(changed));
+    await user.click(screen.getByRole("button", { name: "Conclusion: Keep SQLite" }));
+    expect(note()).toHaveValue("Checked the workload.");
+    await user.type(note(), " Again.");
+    const record = screen.getByRole("button", { name: "Record review" });
+    expect(record).toBeDisabled();
+    expect(request).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: "I checked the updated inputs" }));
+    await user.click(record);
+    expect(request).toHaveBeenCalledExactlyOnceWith("scene", "reviewInvestigationItem", ["c", "new-costs", "Checked the workload. Again."]);
+    expect(note()).toHaveValue("");
+  });
+
+  it("protects review history when an item changes during removal confirmation", async () => {
+    const { user, request, update } = setup();
+    await open(user);
+    await user.click(screen.getByRole("button", { name: "Remove from investigation" }));
+    const confirm = await screen.findByRole("dialog", { name: "Remove item from investigation?" });
+    const changed = investigation();
+    changed.items[0].reviewedAt = "2026-12-10T14:00:00Z";
+    update(makeScene(changed));
+    request.mockRejectedValueOnce(new Error("This item has a newer review."));
+    await user.click(within(confirm).getByRole("button", { name: "Remove item" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("newer review");
+    expect(request).toHaveBeenCalledExactlyOnceWith("scene", "removeInvestigationItem", ["a", "fingerprint-a", ""]);
+  });
+
   it("shows old and new inputs while preserving the prior conclusion and hands off only a preview", async () => {
     const state = investigation();
     state.items[0].contentPreview = "500 concurrent users";
@@ -125,8 +179,55 @@ describe("Investigation workbench", () => {
     expect(within(detail).getByText("500 concurrent users")).toBeVisible();
     await user.click(screen.getByRole("button", { name: "Preview affected steps" }));
     expect(store.getGraphRunnerRequestedIds()).toEqual(["calculation"]);
+    expect(store.getGraphRunnerRequestScope()).toBe("through");
     expect(screen.getByTestId("active-overlay")).toHaveTextContent("graph-runner");
     expect(request).not.toHaveBeenCalled();
+  });
+
+  it("offers a narrow preview for stale calculations before the first review", async () => {
+    const state = investigation({ runnableNodeIds: ["a", "c"] });
+    state.items[1].blockedReasons = ["Refresh calculations first."];
+    const { user, store, request } = setup(state, "c");
+    await open(user);
+    expect(screen.getByRole("button", { name: "Record review" })).toBeDisabled();
+    await user.click(screen.getByRole("button", { name: "Preview affected steps" }));
+    expect(store.getGraphRunnerRequestedIds()).toEqual(["a", "c"]);
+    expect(store.getGraphRunnerRequestScope()).toBe("through");
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it("shows the latest recorded context and source even when the clock went backwards", async () => {
+    const state = investigation();
+    const latest = { reviewedAt: "2026-12-09T08:00:00Z", note: "", fingerprint: "old",
+      contentSnapshot: "Last saved wording", contentTruncated: false, inputSnapshots: [],
+      role: "hypothesis", sourceLabel: "Original report", sourceExcerpt: "Old limit",
+      question: "Prior question?", successCriteria: "Prior criteria" };
+    Object.assign(state.items[1], { reviewStatus: "needs_review", changedNodeIds: ["c"],
+      reviewedAt: latest.reviewedAt, sourceLabel: "Updated report",
+      reviewHistory: [latest, { ...latest, reviewedAt: "2026-12-10T08:00:00Z", contentSnapshot: "Older wording" }] });
+    const { user } = setup(state, "c");
+    await open(user);
+    const changes = within(screen.getByRole("region", { name: "Changed inputs" }));
+    expect(changes.getByText(/Prior question/)).toBeVisible();
+    expect(changes.getByText(/Prior criteria/)).toBeVisible();
+    expect(changes.getByText(/Hypothesis/)).toBeVisible();
+    await user.click(changes.getByRole("button", { name: "Keep SQLite" }));
+    expect(changes.getByText("Last saved wording")).toBeVisible();
+    expect(changes.getByText("Original report")).toBeVisible();
+    expect(changes.getByText("Updated report")).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Review history (2)" }));
+    expect(screen.getAllByText("Old limit")).toHaveLength(3);
+  });
+
+  it("distinguishes an unlinked input from a missing canvas node without leaking its live text", async () => {
+    const state = investigation({ links: [] });
+    Object.assign(state.items[1], { reviewStatus: "needs_review", changedNodeIds: ["a"] });
+    const { user } = setup(state, "c");
+    await open(user);
+    const changes = within(screen.getByRole("region", { name: "Changed inputs" }));
+    await user.click(changes.getByRole("button", { name: "Concurrent users" }));
+    expect(changes.getByText("Removed input")).toBeVisible();
+    expect(changes.queryByText("5 concurrent users")).toBeNull();
   });
 
   it("blocks review until missing or stale computed inputs are resolved", async () => {
@@ -154,6 +255,25 @@ describe("Investigation workbench", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("note changed");
     expect(screen.getByRole("textbox", { name: "Item content" })).toHaveValue("500 concurrent users");
     expect(store.getScene().nodes[0].content).toBe("50 concurrent users");
+  });
+
+  it("keeps a text editor on the original node when a live update changes the review filter", async () => {
+    const state = investigation();
+    state.items[1].reviewStatus = "needs_review";
+    const { user, request, update } = setup(state, "c");
+    await open(user);
+    await user.click(screen.getByRole("radio", { name: "Needs review (1)" }));
+    await user.click(screen.getByRole("button", { name: "Edit text" }));
+    const field = screen.getByRole("textbox", { name: "Item content" });
+    await user.clear(field);
+    await user.type(field, "My draft");
+    expect(screen.getByRole("button", { name: "Edit question" })).toBeDisabled();
+    const changed = investigation();
+    changed.items[0].reviewStatus = "needs_review";
+    update(makeScene(changed));
+    expect(field).toHaveValue("My draft");
+    await user.click(screen.getByRole("button", { name: "Save text" }));
+    expect(request).toHaveBeenCalledExactlyOnceWith("scene", "setNoteContent", ["c", "My draft", state.items[1].contentPreview]);
   });
 
   it("routes table content to its existing canvas editor", async () => {
@@ -196,9 +316,9 @@ describe("Investigation workbench", () => {
     expect(request).toHaveBeenCalledExactlyOnceWith("scene", "addInvestigationLink", ["a", "c", "depends_on"]);
   });
 
-  it("does not turn untrusted source schemes into clickable links", async () => {
+  it.each(["javascript:alert(1)", "https://example.org@other.example/"])("does not turn unsafe source %s into a clickable link", async sourceUrl => {
     const state = investigation();
-    state.items[0].sourceUrl = "javascript:alert(1)";
+    state.items[0].sourceUrl = sourceUrl;
     state.items[0].sourceLabel = "Untrusted source";
     const { user } = setup(state);
     await open(user);
@@ -215,7 +335,7 @@ describe("Investigation workbench", () => {
     expect(request).toHaveBeenCalledOnce();
     const [topic, intent, args] = request.mock.calls[0];
     expect([topic, intent]).toEqual(["builder", "start"]);
-    expect(args?.slice(1)).toEqual(["copilot", 12, 150000, 900, null]);
+    expect(args?.slice(1)).toEqual(["copilot", 12, 150000, 900, null, true]);
     expect(args?.[0]).toContain("Challenge the selected conclusion");
     expect(args?.[0]).toContain('"targetNodeId": "c"');
     expect(args?.[0]).toContain("Never invent a measurement");
@@ -242,5 +362,17 @@ describe("Investigation workbench", () => {
     await user.click(screen.getByRole("option", { name: "Evidence" }));
     await user.click(screen.getByRole("button", { name: "Add canvas node" }));
     expect(request).toHaveBeenCalledExactlyOnceWith("scene", "setInvestigationItem", ["doc", "evidence", "", "", ""]);
+  });
+
+  it("never silently attaches a different node when the selected node disappears", async () => {
+    const a = { id: "old", title: "Original", kind: "document", x: 0, y: 0 };
+    const b = { id: "new", title: "Different", kind: "document", x: 0, y: 0 };
+    const { user, request, update } = setup(investigation(), undefined, [a, b]);
+    await open(user);
+    await user.click(screen.getByRole("button", { name: "Add an item" }));
+    await user.click(screen.getByRole("radio", { name: "Existing canvas node" }));
+    update(makeScene(investigation(), [b]));
+    expect(screen.getByRole("button", { name: "Add canvas node" })).toBeDisabled();
+    expect(request).not.toHaveBeenCalled();
   });
 });
